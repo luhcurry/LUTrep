@@ -1,0 +1,7 @@
+{
+  "name": "lutrep-colourmatch",
+  "version": "1.0.0",
+  "description": "LUTrep: copy the colour grade of any reference frame onto the current clip in DaVinci Resolve Studio.",
+  "main": "main.js",
+  "license": "MIT"
+}

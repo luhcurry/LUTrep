@@ -1,0 +1,29 @@
+{
+  "manifestVersion": 5,
+  "id": "com.lutrep.premiere",
+  "name": "LUTrep",
+  "version": "1.0.0",
+  "main": "index.html",
+  "host": { "app": "premierepro", "minVersion": "25.6.0" },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "lutrepPanel",
+      "label": { "default": "LUTrep" },
+      "minimumSize": { "width": 300, "height": 420 },
+      "maximumSize": { "width": 2000, "height": 3000 },
+      "preferredDockedSize": { "width": 380, "height": 820 },
+      "preferredFloatingSize": { "width": 400, "height": 860 },
+      "icons": [
+        { "width": 23, "height": 23, "path": "icons/panel.png", "scale": [1, 2], "theme": ["all"], "species": ["chrome"] }
+      ]
+    }
+  ],
+  "icons": [
+    { "width": 48, "height": 48, "path": "icons/plugin.png", "scale": [1, 2], "theme": ["all"], "species": ["pluginList"] }
+  ],
+  "requiredPermissions": {
+    "localFileSystem": "fullAccess",
+    "clipboard": "readAndWrite"
+  }
+}

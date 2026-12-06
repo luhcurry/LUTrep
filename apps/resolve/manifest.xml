@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BlackmagicDesign>
+  <Plugin>
+    <Id>com.lutrep.resolve</Id>
+    <Name>LUTrep</Name>
+    <Version>1.0.0</Version>
+    <Description>Copy the colour grade of any reference frame onto the current clip.</Description>
+    <FilePath>main.js</FilePath>
+  </Plugin>
+</BlackmagicDesign>

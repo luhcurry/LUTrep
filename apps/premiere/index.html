@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="css/uxp.css">
+</head>
+<body>
+<div class="top">
+  <div class="brand"><img class="logo" src="icons/panel.png"> LUTrep</div>
+  <div id="status" class="chip">Connecting…</div>
+</div>
+
+<div class="section">
+  <div class="h"><span class="n">1</span>Reference</div>
+  <div class="row">
+    <button id="refBtn" class="secondary">Choose image…</button>
+    <div id="refName" class="muted small grow">The look you want (PNG or JPEG screenshot)</div>
+  </div>
+  <img id="refThumb" class="thumb hidden">
+</div>
+
+<div class="section">
+  <div class="h"><span class="n">2</span>Your footage</div>
+  <div class="label">Camera / log profile</div>
+  <select id="profile"></select>
+  <div class="row gap">
+    <button id="grabBtn" class="secondary">Grab frame at playhead</button>
+    <button id="frameBtn" class="quiet">Load image…</button>
+  </div>
+  <div id="frameInfo" class="muted small">No frame yet.</div>
+</div>
+
+<div class="section">
+  <div class="row tabs">
+    <button class="tab active" data-view="after">After</button>
+    <button class="tab" data-view="before">Before</button>
+    <button class="tab" data-view="ref">Reference</button>
+  </div>
+  <div class="stage">
+    <img id="preview" class="hidden">
+    <div id="empty" class="muted small">Add a reference and a frame to see the match.</div>
+  </div>
+</div>
+
+<div class="section">
+  <div class="row"><div class="h grow"><span class="n">3</span>Tweak the look</div><button id="resetBtn" class="link">Reset</button></div>
+  <div id="sliders"></div>
+  <button id="advToggle" class="link">Show advanced ▸</button>
+  <div id="advSliders" class="hidden"></div>
+</div>
+
+<div class="section footer">
+  <div class="row check"><input type="checkbox" id="autoApply" checked><label for="autoApply" class="small">Add to selected clips with Lumetri (experimental)</label></div>
+  <div class="row gap">
+    <button id="applyBtn" class="primary grow" disabled>Apply look</button>
+    <button id="exportBtn" class="secondary" disabled>Save .cube…</button>
+  </div>
+  <div id="msg" class="small muted"></div>
+</div>
+
+<script src="js/vendor/tiny-inflate.js"></script>
+<script src="js/vendor/jpeg-decoder.js"></script>
+<script src="js/codec.js"></script>
+<script src="js/profiles.js"></script>
+<script src="js/lutrep-core.js"></script>
+<script src="js/premiere-host.js"></script>
+<script src="js/panel.js"></script>
+</body>
+</html>

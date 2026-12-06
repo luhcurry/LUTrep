@@ -1,0 +1,500 @@
+/*
+ * LUTrep core (MIT License) — copies the colour grade of a reference frame onto footage
+ * and bakes it into a 3D LUT (.cube).
+ *
+ * Pipeline per colour:
+ *   camera code value --(log decode + gamut matrix + filmic tone map)--> Rec.709 display
+ *   --(Oklab)--> tone curve match on L --> per-zone (shadows/mids/highs) colour transfer on a,b
+ *   --> skin protection --> gamut map --> Rec.709 display value
+ *
+ * Works in Node (module.exports) and in the browser (window.LUTrep).
+ */
+(function (root) {
+  'use strict';
+  const PROFILES = (root && root.LUTrepProfiles) ||
+    ((typeof module !== 'undefined' && module.exports) ? require('./profiles.js') : null);
+  if (!PROFILES) throw new Error('LUTrep: load profiles.js before lutrep-core.js');
+
+  const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+
+  // ---------- display transfer (Rec.709 / BT.1886 gamma 2.4) ----------
+  const toLin = (v) => (v <= 0 ? 0 : Math.pow(v, 2.4));
+  const toDisp = (v) => (v <= 0 ? 0 : Math.pow(v, 1 / 2.4));
+
+  // ---------- Oklab (Björn Ottosson) on linear Rec.709 primaries ----------
+  function linToOklab(r, g, b, o) {
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    o[0] = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    o[1] = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    o[2] = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    return o;
+  }
+  function oklabToLin(L, a, b, o) {
+    const l = L + 0.3963377774 * a + 0.2158037573 * b;
+    const m = L - 0.1055613458 * a - 0.0638541728 * b;
+    const s = L - 0.0894841775 * a - 1.2914855480 * b;
+    const l3 = l * l * l, m3 = m * m * m, s3 = s * s * s;
+    o[0] = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+    o[1] = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+    o[2] = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+    return o;
+  }
+
+  // ---------- camera conversion ----------
+  // Filmic display transform (Narkowicz ACES fit, pre-scaled) — maps 18% grey to ~0.44 display.
+  function filmic(x) {
+    x = (x > 0 ? x : 0) * 0.6;
+    const y = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    return y > 1 ? 1 : y;
+  }
+
+  function listProfiles() {
+    const out = [{ key: 'rec709', label: 'Rec.709 / phone / no log' }];
+    for (const k of Object.keys(PROFILES)) out.push({ key: k, label: PROFILES[k].label });
+    return out;
+  }
+
+  /** Returns fn(r,g,b,out) mapping camera code values (0..1) to Rec.709 display values (0..1). */
+  function makeConverter(key, exposureStops) {
+    const ev = Math.pow(2, exposureStops || 0);
+    if (!key || key === 'rec709') {
+      if (!exposureStops) return (r, g, b, o) => { o[0] = r; o[1] = g; o[2] = b; return o; };
+      return (r, g, b, o) => { o[0] = toDisp(toLin(r) * ev); o[1] = toDisp(toLin(g) * ev); o[2] = toDisp(toLin(b) * ev); return o; };
+    }
+    const p = PROFILES[key];
+    if (!p) throw new Error('Unknown camera profile: ' + key);
+    const t = p.t, n = t.length - 1, m = p.m;
+    const dec = (v) => {
+      const x = clamp(v, 0, 1) * n;
+      const i = Math.min(n - 1, Math.floor(x));
+      return t[i] + (t[i + 1] - t[i]) * (x - i);
+    };
+    return (r, g, b, o) => {
+      const R = dec(r) * ev, G = dec(g) * ev, B = dec(b) * ev;
+      o[0] = toDisp(filmic(m[0] * R + m[1] * G + m[2] * B));
+      o[1] = toDisp(filmic(m[3] * R + m[4] * G + m[5] * B));
+      o[2] = toDisp(filmic(m[6] * R + m[7] * G + m[8] * B));
+      return o;
+    };
+  }
+
+  // ---------- image helpers ----------
+  /**
+   * Image = {width, height, data} where data is RGBA (Uint8/Uint8Clamped, 0..255) or
+   * Float32Array RGB/RGBA 0..1 (set channels).
+   */
+  function pixelGetter(img) {
+    const ch = img.channels || 4;
+    const isFloat = img.data instanceof Float32Array || img.data instanceof Float64Array;
+    const s = isFloat ? 1 : 1 / 255;
+    return (x, y, o) => {
+      const i = (y * img.width + x) * ch;
+      o[0] = img.data[i] * s; o[1] = img.data[i + 1] * s; o[2] = img.data[i + 2] * s;
+      return o;
+    };
+  }
+
+  /** Finds letterbox / pillarbox bars (near-black uniform rows/cols) so they don't skew the match. */
+  function detectBars(img) {
+    const get = pixelGetter(img), px = [0, 0, 0];
+    const W = img.width, H = img.height;
+    const rowDark = (y) => {
+      let sum = 0, mx = 0; const step = Math.max(1, Math.floor(W / 64));
+      for (let x = 0; x < W; x += step) { get(x, y, px); const l = (px[0] + px[1] + px[2]) / 3; sum += l; if (l > mx) mx = l; }
+      return mx < 0.09 && sum / Math.ceil(W / step) < 0.06;
+    };
+    const colDark = (x, y0, y1) => {
+      let sum = 0, mx = 0, n = 0; const step = Math.max(1, Math.floor((y1 - y0) / 64));
+      for (let y = y0; y < y1; y += step) { get(x, y, px); const l = (px[0] + px[1] + px[2]) / 3; sum += l; n++; if (l > mx) mx = l; }
+      return mx < 0.09 && sum / n < 0.06;
+    };
+    let top = 0, bot = H, left = 0, right = W;
+    while (top < H * 0.3 && rowDark(top)) top++;
+    while (bot > H * 0.7 && rowDark(bot - 1)) bot--;
+    while (left < W * 0.3 && colDark(left, top, bot)) left++;
+    while (right > W * 0.7 && colDark(right - 1, top, bot)) right--;
+    // only treat as bars if they are substantial (> 3% of the frame)
+    if (top < H * 0.03) top = 0;
+    if (H - bot < H * 0.03) bot = H;
+    if (left < W * 0.03) left = 0;
+    if (W - right < W * 0.03) right = W;
+    return { x0: left, y0: top, x1: right, y1: bot };
+  }
+
+  /** Samples up to maxSamples pixels, converts with `convert`, returns Oklab arrays. */
+  function sampleOklab(img, convert, maxSamples) {
+    const box = detectBars(img);
+    const W = box.x1 - box.x0, H = box.y1 - box.y0;
+    const stride = Math.max(1, Math.floor(Math.sqrt((W * H) / (maxSamples || 60000))));
+    const get = pixelGetter(img), px = [0, 0, 0], d = [0, 0, 0], lab = [0, 0, 0];
+    const Ls = [], As = [], Bs = [];
+    for (let y = box.y0; y < box.y1; y += stride) {
+      for (let x = box.x0; x < box.x1; x += stride) {
+        get(x, y, px);
+        convert(px[0], px[1], px[2], d);
+        linToOklab(toLin(d[0]), toLin(d[1]), toLin(d[2]), lab);
+        Ls.push(lab[0]); As.push(lab[1]); Bs.push(lab[2]);
+      }
+    }
+    return { L: Float64Array.from(Ls), a: Float64Array.from(As), b: Float64Array.from(Bs), bars: box };
+  }
+
+  // ---------- statistics ----------
+  function mean(arr) { let s = 0; for (let i = 0; i < arr.length; i++) s += arr[i]; return s / arr.length; }
+  function std(arr, mu) { let s = 0; for (let i = 0; i < arr.length; i++) { const d = arr[i] - mu; s += d * d; } return Math.sqrt(s / arr.length); }
+
+  /** Empirical CDF as a 1024-bin lookup on L in [0,1]. */
+  function buildCdf(L) {
+    const N = 1024, h = new Float64Array(N);
+    for (let i = 0; i < L.length; i++) h[Math.min(N - 1, Math.max(0, Math.floor(L[i] * N)))]++;
+    const c = new Float64Array(N + 1);
+    for (let i = 0; i < N; i++) c[i + 1] = c[i] + h[i] / L.length;
+    return (l) => { const x = clamp(l, 0, 1) * N; const i = Math.min(N - 1, Math.floor(x)); return lerp(c[i], c[i + 1], x - i); };
+  }
+  function quantiles(L) {
+    const s = Float64Array.from(L).sort();
+    return (p) => { const x = clamp(p, 0, 1) * (s.length - 1); const i = Math.floor(x); return i >= s.length - 1 ? s[s.length - 1] : lerp(s[i], s[i + 1], x - i); };
+  }
+
+  // ---------- 2x2 linear algebra for MKL colour transfer ----------
+  function sym2Eig(a, b, c) { // [[a,b],[b,c]]
+    const tr = a + c, det = a * c - b * b, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+    const l1 = tr / 2 + disc, l2 = tr / 2 - disc;
+    let v1x, v1y;
+    if (Math.abs(b) > 1e-12) { v1x = l1 - c; v1y = b; } else if (a >= c) { v1x = 1; v1y = 0; } else { v1x = 0; v1y = 1; }
+    const n = Math.hypot(v1x, v1y); v1x /= n; v1y /= n;
+    return { l1, l2, v1x, v1y, v2x: -v1y, v2y: v1x };
+  }
+  function symFn(M, f) { // apply scalar function to symmetric 2x2 via eigendecomposition
+    const e = sym2Eig(M[0], M[1], M[3]);
+    const f1 = f(e.l1), f2 = f(e.l2);
+    const a = f1 * e.v1x * e.v1x + f2 * e.v2x * e.v2x;
+    const b = f1 * e.v1x * e.v1y + f2 * e.v2x * e.v2y;
+    const c = f1 * e.v1y * e.v1y + f2 * e.v2y * e.v2y;
+    return [a, b, b, c];
+  }
+  const mul2 = (A, B) => [A[0] * B[0] + A[1] * B[2], A[0] * B[1] + A[1] * B[3], A[2] * B[0] + A[3] * B[2], A[2] * B[1] + A[3] * B[3]];
+
+  /** Monge–Kantorovich linear map between two 2D Gaussians, with its stretch limited for stability. */
+  function mkl(Cs, Cr, lo, hi) {
+    const Cs12 = symFn(Cs, Math.sqrt), Cs_12 = symFn(Cs, (x) => 1 / Math.sqrt(Math.max(x, 1e-12)));
+    const mid = symFn(mul2(mul2(Cs12, Cr), Cs12), Math.sqrt);
+    let T = mul2(mul2(Cs_12, mid), Cs_12);
+    // T is symmetric positive; clamp its eigenvalues
+    T = [T[0], (T[1] + T[2]) / 2, (T[1] + T[2]) / 2, T[3]];
+    return symFn(T, (x) => clamp(x, lo, hi));
+  }
+
+  // ---------- priors: what typical *ungraded* footage looks like ----------
+  // Used so a reference's content (a red car, a blue sky) isn't mistaken for its grade.
+  const PRIOR = { muL: 0.5, sdL: 0.2, ma: 0.02, mb: 0.02, C: [0.035 * 0.035, 0, 0, 0.035 * 0.035], ta: 0.0, tb: 0.01, medC: 0.045 };
+  function erf(x) { // Abramowitz–Stegun 7.1.26
+    const t = 1 / (1 + 0.3275911 * Math.abs(x));
+    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+    return x >= 0 ? y : -y;
+  }
+  const priorCdf = (L) => 0.5 * (1 + erf((L - PRIOR.muL) / (PRIOR.sdL * Math.SQRT2)));
+
+  // ---------- fitting ----------
+  const ZONES = [0.12, 0.5, 0.88];
+  function zoneWeights(p, w) {
+    let s = 0;
+    for (let z = 0; z < 3; z++) { const d = (p - ZONES[z]) / 0.24; w[z] = Math.exp(-d * d); s += w[z]; }
+    for (let z = 0; z < 3; z++) w[z] /= s;
+    return w;
+  }
+
+  function zoneStats(S, cdf) {
+    const st = [0, 1, 2].map(() => ({ w: 0, ma: 0, mb: 0, caa: 0, cab: 0, cbb: 0 }));
+    const w = [0, 0, 0];
+    for (let i = 0; i < S.L.length; i++) {
+      zoneWeights(cdf(S.L[i]), w);
+      for (let z = 0; z < 3; z++) { const q = st[z]; q.w += w[z]; q.ma += w[z] * S.a[i]; q.mb += w[z] * S.b[i]; }
+    }
+    for (const q of st) { q.ma /= q.w; q.mb /= q.w; }
+    for (let i = 0; i < S.L.length; i++) {
+      zoneWeights(cdf(S.L[i]), w);
+      for (let z = 0; z < 3; z++) {
+        const q = st[z], da = S.a[i] - q.ma, db = S.b[i] - q.mb;
+        q.caa += w[z] * da * da; q.cab += w[z] * da * db; q.cbb += w[z] * db * db;
+      }
+    }
+    const eps = 1e-5;
+    return st.map((q) => ({ ma: q.ma, mb: q.mb, C: [q.caa / q.w + eps, q.cab / q.w, q.cab / q.w, q.cbb / q.w + eps] }));
+  }
+
+  /** Per-zone tint estimated from the least colourful pixels (likely neutral objects) — robust to content. */
+  function neutralTints(S, cdf) {
+    const buckets = [[], [], []], w = [0, 0, 0];
+    for (let i = 0; i < S.L.length; i++) {
+      zoneWeights(cdf(S.L[i]), w);
+      const z = w[0] > w[1] ? (w[0] > w[2] ? 0 : 2) : (w[1] > w[2] ? 1 : 2);
+      buckets[z].push(i);
+    }
+    const allC = Float64Array.from(S.a, (a, i) => Math.hypot(a, S.b[i])).sort();
+    const medC = allC[Math.floor(allC.length / 2)];
+    return {
+      medC,
+      tints: buckets.map((idx) => {
+        if (idx.length < 20) return { a: 0, b: 0 };
+        const c = idx.map((i) => [Math.hypot(S.a[i], S.b[i]), i]).sort((x, y) => x[0] - y[0]);
+        const n = Math.max(10, Math.floor(c.length * 0.3));
+        let sa = 0, sb = 0;
+        for (let k = 0; k < n; k++) { sa += S.a[c[k][1]]; sb += S.b[c[k][1]]; }
+        return { a: sa / n, b: sb / n };
+      }),
+    };
+  }
+
+  /**
+   * Fits a grade model.
+   * @param frame  footage frame image (camera code values)
+   * @param ref    reference image (display-referred, e.g. a film screenshot)
+   * @param opts   {profile, exposure}
+   */
+  function fit(frame, ref, opts) {
+    opts = opts || {};
+    const convert = makeConverter(opts.profile, opts.exposure);
+    const S = sampleOklab(frame, convert, 60000);
+    const R = sampleOklab(ref, makeConverter('rec709'), 60000);
+    const cdfS = buildCdf(S.L), cdfR = buildCdf(R.L);
+    const qS = quantiles(S.L), qR = quantiles(R.L);
+    const muS = mean(S.L), muR = mean(R.L);
+    const sdS = std(S.L, muS), sdR = std(R.L, muR);
+    return {
+      profile: opts.profile || 'rec709', exposure: opts.exposure || 0,
+      cdfS, qR, qS, muS, muR, sdS, sdR,
+      zS: zoneStats(S, cdfS), zR: zoneStats(R, cdfR),
+      nS: neutralTints(S, cdfS), nR: neutralTints(R, cdfR),
+      bars: R.bars,
+      summary: { srcMeanL: muS, refMeanL: muR, srcContrast: sdS, refContrast: sdR },
+    };
+  }
+
+  // ---------- grade construction ----------
+  const DEFAULTS = { strength: 0.8, tone: 0.6, brightness: 0.5, colour: 1, saturation: 1, skin: 0.6, scene: 0.2, palette: 0.3, stretchMin: 0.5, stretchMax: 1.8 };
+
+  /** Monotone cubic (Fritsch–Carlson) interpolator through (xs, ys), linear extrapolation outside. */
+  function monotoneCurve(xs, ys) {
+    const n = xs.length, d = [], m = new Array(n);
+    for (let i = 0; i < n - 1; i++) d.push((ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]));
+    m[0] = d[0]; m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (d[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+      const al = m[i] / d[i], be = m[i + 1] / d[i], h = al * al + be * be;
+      if (h > 9) { const t = 3 / Math.sqrt(h); m[i] = t * al * d[i]; m[i + 1] = t * be * d[i]; }
+    }
+    const sLo = clamp(d[0], 0.3, 1.6), sHi = clamp(d[n - 2], 0.3, 1.6);
+    return (x) => {
+      if (x <= xs[0]) return ys[0] - (xs[0] - x) * sLo;
+      if (x >= xs[n - 1]) return ys[n - 1] + (x - xs[n - 1]) * sHi;
+      let i = 0; while (x > xs[i + 1]) i++;
+      const h = xs[i + 1] - xs[i], t = (x - xs[i]) / h, t2 = t * t, t3 = t2 * t;
+      return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * m[i + 1];
+    };
+  }
+
+  /** Builds the per-pixel grade function from a fitted model + slider settings. */
+  function buildGrade(model, settings) {
+    const o = Object.assign({}, DEFAULTS, settings || {});
+    // `scene` = how much to trust that footage and reference show similar content.
+    // 1 = same scene (full statistical match); 0 = different scene (only copy what is content-independent).
+    const al = clamp(o.scene, 0, 1);
+    const cdfIn = (L) => al * model.cdfS(L) + (1 - al) * priorCdf(L);
+
+    // ---- tone: black point, white point and mid-tones through quantile anchors
+    const P = [0.01, 0.25, 0.5, 0.75, 0.99];
+    const midTrust = lerp(0.3, 1, al);
+    const medShift = model.qR(0.5) - model.qS(0.5);
+    const xs = [], ys = [];
+    for (let k = 0; k < P.length; k++) {
+      const x = model.qS(P[k]), r = model.qR(P[k]);
+      const y = (k === 0 || k === P.length - 1) ? r : lerp(x + o.brightness * medShift, r, midTrust);
+      if (xs.length && x < xs[xs.length - 1] + 0.03) continue; // skip anchors that are too close (clipped footage)
+      xs.push(x); ys.push(Math.max(y, ys.length ? ys[ys.length - 1] + 0.005 : -1));
+    }
+    if (xs.length < 2) { xs.length = 0; ys.length = 0; xs.push(0, 1); ys.push(0, 1); }
+    const raw = monotoneCurve(xs, ys);
+    const N = 256, lut1d = new Float64Array(N);
+    for (let k = 0; k < N; k++) { const L = k / (N - 1); lut1d[k] = clamp(L + o.tone * (raw(L) - L), 0, 1.02); }
+    for (let k = 1; k < N; k++) if (lut1d[k] < lut1d[k - 1]) lut1d[k] = lut1d[k - 1];
+    const tone = (L) => { const x = clamp(L, 0, 1) * (N - 1), i = Math.min(N - 2, Math.floor(x)); return lerp(lut1d[i], lut1d[i + 1], x - i); };
+
+    // ---- colour, model 1 ("look"): per-zone tint from near-neutral pixels + overall saturation
+    const tintTrust = lerp(0.3, 1, al);
+    const tIn = model.nS.tints.map((t) => ({ a: lerp(PRIOR.ta, t.a, tintTrust), b: lerp(PRIOR.tb, t.b, tintTrust) }));
+    const tR = model.nR.tints;
+    const sat = clamp(model.nR.medC / Math.max(1e-4, lerp(PRIOR.medC, model.nS.medC, al)), 0.55, 1.5);
+    // ---- colour, model 2 ("palette"): full per-zone colour distribution transfer (MKL)
+    const zIn = model.zS.map((z) => ({
+      ma: lerp(PRIOR.ma, z.ma, al), mb: lerp(PRIOR.mb, z.mb, al),
+      C: z.C.map((c, i) => lerp(PRIOR.C[i], c, al)),
+    }));
+    const Ts = [0, 1, 2].map((z) => mkl(zIn[z].C, model.zR[z].C, o.stretchMin, o.stretchMax));
+    const w = [0, 0, 0], lab = [0, 0, 0], lin = [0, 0, 0];
+
+    function gamutMap(L, a, b, out) {
+      oklabToLin(L, a, b, out);
+      if (out[0] >= -1e-4 && out[1] >= -1e-4 && out[2] >= -1e-4 && out[0] <= 1.0001 && out[1] <= 1.0001 && out[2] <= 1.0001) return out;
+      let lo = 0, hi = 1;
+      for (let it = 0; it < 14; it++) {
+        const t = (lo + hi) / 2; oklabToLin(L, a * t, b * t, out);
+        const ok = out[0] >= 0 && out[1] >= 0 && out[2] >= 0 && out[0] <= 1 && out[1] <= 1 && out[2] <= 1;
+        if (ok) lo = t; else hi = t;
+      }
+      oklabToLin(L, a * lo, b * lo, out);
+      out[0] = clamp(out[0], 0, 1); out[1] = clamp(out[1], 0, 1); out[2] = clamp(out[2], 0, 1);
+      return out;
+    }
+
+    /** display rgb in -> display rgb out */
+    return function grade(r, g, b, out) {
+      linToOklab(toLin(r), toLin(g), toLin(b), lab);
+      const L0 = lab[0], a0 = lab[1], b0 = lab[2];
+      zoneWeights(cdfIn(L0), w);
+      let la = 0, lb = 0, pa = 0, pb = 0;
+      for (let z = 0; z < 3; z++) {
+        la += w[z] * (tR[z].a + (a0 - tIn[z].a) * sat);
+        lb += w[z] * (tR[z].b + (b0 - tIn[z].b) * sat);
+        const S = zIn[z], R = model.zR[z], T = Ts[z];
+        const da = a0 - S.ma, db = b0 - S.mb;
+        pa += w[z] * (T[0] * da + T[1] * db + R.ma);
+        pb += w[z] * (T[2] * da + T[3] * db + R.mb);
+      }
+      let na = lerp(la, pa, o.palette), nb = lerp(lb, pb, o.palette);
+      na = lerp(a0, na, o.colour); nb = lerp(b0, nb, o.colour);
+      // skin protection: keep skin hues close to the source, allow a gentle tint
+      if (o.skin > 0) {
+        const C = Math.hypot(a0, b0), h = Math.atan2(b0, a0) * 180 / Math.PI;
+        const dh = (h - 58) / 22;
+        const sw = Math.exp(-dh * dh) * smoothstep(0.012, 0.035, C) * (1 - smoothstep(0.13, 0.2, C)) * smoothstep(0.25, 0.4, L0);
+        const p = o.skin * sw;
+        na = lerp(na, a0 + 0.3 * (na - a0), p); nb = lerp(nb, b0 + 0.3 * (nb - b0), p);
+      }
+      na *= o.saturation; nb *= o.saturation;
+      gamutMap(tone(L0), na, nb, lin);
+      const R1 = toDisp(lin[0]), G1 = toDisp(lin[1]), B1 = toDisp(lin[2]);
+      out[0] = lerp(r, R1, o.strength); out[1] = lerp(g, G1, o.strength); out[2] = lerp(b, B1, o.strength);
+      return out;
+    };
+  }
+
+  // ---------- LUT ----------
+  /** Bakes camera conversion + grade into a 3D LUT (Float32Array, r fastest). */
+  function bakeLut(model, settings, size) {
+    size = size || 33;
+    const convert = makeConverter(model.profile, model.exposure);
+    const grade = buildGrade(model, settings);
+    const lut = new Float32Array(size * size * size * 3);
+    const d = [0, 0, 0], o = [0, 0, 0];
+    let i = 0;
+    for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
+      convert(r / (size - 1), g / (size - 1), b / (size - 1), d);
+      grade(d[0], d[1], d[2], o);
+      lut[i++] = o[0]; lut[i++] = o[1]; lut[i++] = o[2];
+    }
+    return { size, data: lut };
+  }
+
+  /** Conversion only (no grade), e.g. for the "before" view of log footage. */
+  function bakeConversionLut(profile, exposure, size) {
+    size = size || 33;
+    const convert = makeConverter(profile, exposure);
+    const lut = new Float32Array(size * size * size * 3), d = [0, 0, 0];
+    let i = 0;
+    for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
+      convert(r / (size - 1), g / (size - 1), b / (size - 1), d);
+      lut[i++] = d[0]; lut[i++] = d[1]; lut[i++] = d[2];
+    }
+    return { size, data: lut };
+  }
+
+  function toCube(lut, title) {
+    const lines = [
+      '# Created by LUTrep (colour match LUT)',
+      'TITLE "' + String(title || 'LUTrep').replace(/"/g, '') + '"',
+      'LUT_3D_SIZE ' + lut.size,
+      'DOMAIN_MIN 0.0 0.0 0.0',
+      'DOMAIN_MAX 1.0 1.0 1.0',
+      '',
+    ];
+    const d = lut.data;
+    for (let i = 0; i < d.length; i += 3) lines.push(d[i].toFixed(6) + ' ' + d[i + 1].toFixed(6) + ' ' + d[i + 2].toFixed(6));
+    return lines.join('\n') + '\n';
+  }
+
+  function identityLut(size) {
+    size = size || 2;
+    const lut = new Float32Array(size * size * size * 3); let i = 0;
+    for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
+      lut[i++] = r / (size - 1); lut[i++] = g / (size - 1); lut[i++] = b / (size - 1);
+    }
+    return { size, data: lut };
+  }
+
+  /** Trilinear LUT lookup on 0..1 input. */
+  function sampleLut(lut, r, g, b, o) {
+    const n = lut.size - 1, d = lut.data;
+    const x = clamp(r, 0, 1) * n, y = clamp(g, 0, 1) * n, z = clamp(b, 0, 1) * n;
+    const x0 = Math.min(n - 1, Math.floor(x)), y0 = Math.min(n - 1, Math.floor(y)), z0 = Math.min(n - 1, Math.floor(z));
+    const fx = x - x0, fy = y - y0, fz = z - z0, S = lut.size;
+    for (let c = 0; c < 3; c++) {
+      const at = (i, j, k) => d[((k * S + j) * S + i) * 3 + c];
+      const c00 = lerp(at(x0, y0, z0), at(x0 + 1, y0, z0), fx), c10 = lerp(at(x0, y0 + 1, z0), at(x0 + 1, y0 + 1, z0), fx);
+      const c01 = lerp(at(x0, y0, z0 + 1), at(x0 + 1, y0, z0 + 1), fx), c11 = lerp(at(x0, y0 + 1, z0 + 1), at(x0 + 1, y0 + 1, z0 + 1), fx);
+      o[c] = lerp(lerp(c00, c10, fy), lerp(c01, c11, fy), fz);
+    }
+    return o;
+  }
+
+  /** Applies a LUT to an RGBA image, returns a new Uint8ClampedArray RGBA. */
+  function applyLutToImage(lut, img) {
+    const out = new Uint8ClampedArray(img.width * img.height * 4);
+    const get = pixelGetter(img), px = [0, 0, 0], o = [0, 0, 0];
+    for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+      get(x, y, px); sampleLut(lut, px[0], px[1], px[2], o);
+      const i = (y * img.width + x) * 4;
+      out[i] = o[0] * 255 + 0.5; out[i + 1] = o[1] * 255 + 0.5; out[i + 2] = o[2] * 255 + 0.5; out[i + 3] = 255;
+    }
+    return out;
+  }
+
+  /** Slider definitions shared by every LUTrep panel. */
+  const SLIDERS = {
+    main: [
+      { key: 'strength', label: 'Strength', min: 0, max: 1, step: 0.01, unit: 'pct' },
+      { key: 'scene', label: 'Match type', min: 0, max: 1, step: 0.01, unit: 'pct', ends: ['Different scene', 'Same scene'],
+        tip: 'Slide right only if the reference shows the same location and light as your clip.' },
+      { key: 'tone', label: 'Contrast & tone', min: 0, max: 1, step: 0.01, unit: 'pct' },
+      { key: 'brightness', label: 'Copy brightness', min: 0, max: 1, step: 0.01, unit: 'pct',
+        tip: 'Lower this when the reference is only dark (or bright) because of what is in it.' },
+      { key: 'colour', label: 'Colour', min: 0, max: 1, step: 0.01, unit: 'pct' },
+      { key: 'palette', label: 'Copy palette', min: 0, max: 1, step: 0.01, unit: 'pct',
+        tip: "Higher = force the reference's colours onto your shot, not just its tint." },
+    ],
+    advanced: [
+      { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01, unit: 'mult' },
+      { key: 'skin', label: 'Skin protection', min: 0, max: 1, step: 0.01, unit: 'pct' },
+      { key: 'exposure', label: 'Exposure (log footage)', min: -3, max: 3, step: 0.1, unit: 'stops', refit: true },
+    ],
+  };
+  function formatSlider(def, v) {
+    if (def.unit === 'pct') return Math.round(v * 100) + '%';
+    if (def.unit === 'mult') return v.toFixed(2) + '×';
+    if (def.unit === 'stops') return (v > 0 ? '+' : '') + v.toFixed(1) + ' st';
+    return String(v);
+  }
+
+  const api = {
+    SLIDERS, formatSlider, VERSION: '1.0.0',
+    listProfiles, makeConverter, fit, buildGrade, bakeLut, bakeConversionLut, toCube, identityLut,
+    sampleLut, applyLutToImage, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (root) root.LUTrep = api;
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

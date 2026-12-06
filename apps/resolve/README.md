@@ -1,0 +1,42 @@
+# LUTrep for DaVinci Resolve Studio
+
+LUTrep is a panel for DaVinci Resolve Studio. You give it a screenshot of a look you like and it grades your clip to match. The grade goes on as a LUT on node 1, so you can keep grading on the nodes after it.
+
+## Install
+
+You need **DaVinci Resolve Studio** (the paid version). The free version doesn't load Workflow Integration plugins. Download `LUTrep-Resolve-<version>.zip` from the latest release and unzip it.
+
+**Mac:** Close Resolve. Right-click `Install (Mac).command`, choose **Open**, and enter your Mac password when asked.
+**Windows:** Close Resolve. Double-click `Install (Windows).bat` and click **Yes** on the admin prompt.
+
+Then open Resolve and go to **Workspace → Workflow Integrations → LUTrep**.
+
+The installer copies `WorkflowIntegration.node` (Blackmagic's connector file) from your own Resolve install. It also creates a `LUTrep` folder in Resolve's LUT folder that LUTrep can write to.
+
+## Use it
+
+1. **Reference:** drop, click to pick, or paste (Ctrl/⌘+V) a screenshot. Black letterbox bars are ignored automatically.
+2. **Footage:** pick your camera's log profile, or *Rec.709 / phone* for normal footage. Go to the Color page, put the playhead on your clip, then click **Grab current frame**.
+3. Check the before/after preview and adjust the sliders:
+   - **Strength:** how much of the look to apply.
+   - **Match type:** leave it toward *Different scene* (the usual case, like a film still on your footage). Slide it toward *Same scene* only when the reference shows the same place and light.
+   - **Contrast & tone / Copy brightness:** lower *Copy brightness* when the reference is dark only because it's a night scene.
+   - **Colour / Copy palette:** *Colour* copies the tint and split-toning. *Copy palette* pushes the reference's actual colours onto your shot.
+   - **Advanced:** saturation, skin protection, and exposure (for log footage).
+4. Click **Create grade**. The LUT is applied to **node 1** of the current clip, and a copy is saved to `Documents/LUTrep LUTs`.
+   **Export .cube** saves the LUT anywhere, for Premiere, CapCut, Final Cut, and so on.
+
+## Tips
+
+- Use a **DaVinci YRGB** project (no colour management), with timeline colour space Rec.709 Gamma 2.4. The camera profile converts log footage to Rec.709 for you, so don't add your own CST or log LUT before node 1.
+- Grab the frame **before** adding other nodes. LUTrep analyses whatever the viewer shows.
+- Pick a reference with lighting similar to your shot (day for day, interior for interior). This matters more than any slider.
+- Copying a grade from one still is a guess. The tool can't fully tell the grade apart from the scene's own colours (a red car, a blue sky). Treat the result as a strong starting point.
+
+## Without Resolve Studio
+
+Use the free web version (linked from the main LUTrep page). It makes a .cube LUT you can load in free Resolve, Premiere, Final Cut, CapCut and other editors.
+
+## Uninstall
+
+Run `Uninstall (Mac).command` or `Uninstall (Windows).bat`. Your LUTs are kept.

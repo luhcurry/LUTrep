@@ -1,0 +1,124 @@
+// Run with: npm test   (Node 18+, no dependencies)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const GL = require('../core/lutrep-core.js');
+const PROFILES = require('../core/profiles.js');
+import { readFileSync } from 'node:fs';
+globalThis.window = globalThis;
+require('../apps/premiere/js/vendor/tiny-inflate.js');
+const codec = require('../apps/premiere/js/codec.js');
+const fixture = (name) => codec.decode(readFileSync(new URL(`./fixtures/${name}.png`, import.meta.url)));
+
+// ---------- synthetic test images ----------
+function scene(w, h, seed) {
+  // gradients + colour patches + a skin-ish patch; deterministic per seed
+  const d = new Uint8ClampedArray(w * h * 4);
+  let s = seed;
+  const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const patches = Array.from({ length: 10 }, () => ({ x: rnd() * w, y: rnd() * h, r: 10 + rnd() * w / 4, c: [rnd(), rnd(), rnd()] }));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let c = [x / w * 0.8 + 0.1, y / h * 0.7 + 0.15, 0.5 - 0.3 * Math.sin(x / 9 + seed)];
+    for (const p of patches) if ((x - p.x) ** 2 + (y - p.y) ** 2 < p.r * p.r) c = p.c;
+    if (x > w * 0.4 && x < w * 0.55 && y > h * 0.3 && y < h * 0.6) c = [0.85, 0.62, 0.5];
+    const i = (y * w + x) * 4;
+    d[i] = c[0] * 255; d[i + 1] = c[1] * 255; d[i + 2] = c[2] * 255; d[i + 3] = 255;
+  }
+  return { width: w, height: h, data: d, channels: 4 };
+}
+function look(img) { // a teal/orange, contrasty, warm look
+  const d = new Uint8ClampedArray(img.data.length);
+  for (let i = 0; i < d.length; i += 4) {
+    let r = img.data[i] / 255, g = img.data[i + 1] / 255, b = img.data[i + 2] / 255;
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const k = (v) => Math.min(1, Math.max(0, 0.5 + (v - 0.5) * 1.25));
+    r = k(r) + 0.12 * (l - 0.45); g = k(g) + 0.02; b = k(b) - 0.12 * (l - 0.45);
+    d[i] = r * 255; d[i + 1] = g * 255; d[i + 2] = b * 255; d[i + 3] = 255;
+  }
+  return { width: img.width, height: img.height, data: d, channels: 4 };
+}
+function oklabDistance(a, b) { // mean Oklab distance ×100
+  let s = 0, n = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const p = GL.linToOklab(GL.toLin(a[i] / 255), GL.toLin(a[i + 1] / 255), GL.toLin(a[i + 2] / 255), [0, 0, 0]);
+    const q = GL.linToOklab(GL.toLin(b[i] / 255), GL.toLin(b[i + 1] / 255), GL.toLin(b[i + 2] / 255), [0, 0, 0]);
+    s += Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); n++;
+  }
+  return 100 * s / n;
+}
+
+// ---------- tests ----------
+test('every camera profile decodes its own 18% grey code value back to 0.18', () => {
+  for (const [key, p] of Object.entries(PROFILES)) {
+    const n = p.t.length - 1, x = p.grey * n, i = Math.floor(x);
+    const v = p.t[i] + (p.t[i + 1] - p.t[i]) * (x - i);
+    assert.ok(Math.abs(v - 0.18) < 0.004, `${key}: decoded ${v}`);
+  }
+});
+
+test('profile list includes Rec.709 and all log profiles', () => {
+  const keys = GL.listProfiles().map((p) => p.key);
+  assert.equal(keys[0], 'rec709');
+  assert.equal(keys.length, Object.keys(PROFILES).length + 1);
+});
+
+test('log conversion puts 18% grey at a sensible display level', () => {
+  for (const key of Object.keys(PROFILES)) {
+    const g = PROFILES[key].grey, out = GL.makeConverter(key)(g, g, g, [0, 0, 0]);
+    assert.ok(out[0] > 0.35 && out[0] < 0.55, `${key}: grey → ${out[0]}`);
+    assert.ok(Math.abs(out[0] - out[1]) < 0.02 && Math.abs(out[1] - out[2]) < 0.02, `${key}: grey stays neutral`);
+  }
+});
+
+test('.cube output is well-formed and in range', () => {
+  const img = scene(96, 54, 1);
+  const m = GL.fit(img, look(scene(96, 54, 2)), { profile: 'rec709' });
+  const lut = GL.bakeLut(m, {}, 17);
+  const text = GL.toCube(lut, 'test "quoted"');
+  const lines = text.trim().split('\n');
+  assert.ok(lines.includes('LUT_3D_SIZE 17'));
+  assert.ok(lines.some((l) => l.startsWith('TITLE "test quoted"')));
+  const rows = lines.filter((l) => /^[0-9.]+ [0-9.]+ [0-9.]+$/.test(l));
+  assert.equal(rows.length, 17 ** 3);
+  for (const r of rows) for (const v of r.split(' ').map(Number)) assert.ok(v >= 0 && v <= 1);
+});
+
+test('matching an image to itself changes almost nothing', () => {
+  const img = scene(160, 90, 3);
+  const m = GL.fit(img, img, { profile: 'rec709' });
+  const out = GL.applyLutToImage(GL.bakeLut(m, { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1 }, 33), img);
+  assert.ok(oklabDistance(out, img.data) < 1.5, 'self-match should be near identity');
+});
+
+for (const name of ['astronaut', 'coffee', 'chelsea']) {
+  test(`same-scene match recovers a known look (${name})`, () => {
+    const src = fixture(name), ref = look(src);
+    const m = GL.fit(src, ref, { profile: 'rec709' });
+    const out = GL.applyLutToImage(GL.bakeLut(m, { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 }, 33), src);
+    const before = oklabDistance(src.data, ref.data), after = oklabDistance(out, ref.data);
+    assert.ok(after < before * 0.5, `error ${before.toFixed(2)} → ${after.toFixed(2)}`);
+  });
+}
+
+test('strength 0 leaves the footage unchanged', () => {
+  const src = scene(96, 54, 5);
+  const m = GL.fit(src, look(scene(96, 54, 6)), { profile: 'rec709' });
+  const out = GL.applyLutToImage(GL.bakeLut(m, { strength: 0 }, 33), src);
+  assert.ok(oklabDistance(out, src.data) < 0.3);
+});
+
+test('letterbox bars are detected and ignored', () => {
+  const img = scene(200, 112, 7);
+  for (let y = 0; y < 112; y++) for (let x = 0; x < 200; x++) if (y < 14 || y >= 98) { const i = (y * 200 + x) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = 2; }
+  const b = GL.detectBars(img);
+  assert.equal(b.y0, 14); assert.equal(b.y1, 98); assert.equal(b.x0, 0); assert.equal(b.x1, 200);
+});
+
+test('slider definitions cover every default setting', () => {
+  const keys = [...GL.SLIDERS.main, ...GL.SLIDERS.advanced].map((d) => d.key);
+  for (const k of ['strength', 'scene', 'tone', 'brightness', 'colour', 'palette', 'saturation', 'skin']) {
+    assert.ok(keys.includes(k), k);
+    assert.ok(k in GL.DEFAULTS, k);
+  }
+});

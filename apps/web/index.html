@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LUTrep — copy any colour grade into a LUT</title>
+<meta name="description" content="Free, open-source tool that copies the colour grade of any reference frame onto your footage and exports a .cube LUT for Premiere, Resolve, Final Cut, CapCut and more. Runs entirely in your browser.">
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo"></span> LUTrep</div>
+  <a id="ghLink" class="chip" href="__REPO_URL__" target="_blank" rel="noopener">GitHub ↗</a>
+  <div id="status" class="chip" hidden>Browser mode</div>
+</header>
+
+<main>
+  <section class="step">
+    <h2><span class="n">1</span> Reference</h2>
+    <label id="refDrop" class="drop" tabindex="0">
+      <input id="refFile" type="file" accept="image/*" hidden>
+      <img id="refThumb" alt="" hidden>
+      <span id="refHint">Drop, click or paste (Ctrl/⌘+V) a screenshot of the look you want</span>
+    </label>
+  </section>
+
+  <section class="step">
+    <h2><span class="n">2</span> Your footage</h2>
+    <div class="row">
+      <label class="field grow">Camera / log profile
+        <select id="profile"></select>
+      </label>
+    </div>
+    <div class="row buttons">
+      <button id="grabBtn" class="secondary" hidden>Grab current frame</button>
+      <label class="button secondary" for="frameFile">Load frame image…</label>
+      <input id="frameFile" type="file" accept="image/*" hidden>
+    </div>
+    <p id="frameInfo" class="muted small">No frame yet.</p>
+  </section>
+
+  <section class="preview">
+    <div class="tabs">
+      <button data-view="split" class="tab active">Before / after</button>
+      <button data-view="after" class="tab">After</button>
+      <button data-view="ref" class="tab">Reference</button>
+    </div>
+    <div id="stage">
+      <canvas id="canvas" width="640" height="360"></canvas>
+      <div id="divider" hidden><span></span></div>
+      <div id="empty" class="muted">Add a reference and a frame to see the match</div>
+    </div>
+  </section>
+
+  <section class="step">
+    <h2><span class="n">3</span> Tweak the look <button id="resetBtn" class="link">Reset</button></h2>
+    <div id="sliders"></div>
+    <details>
+      <summary>Advanced</summary>
+      <div id="advSliders"></div>
+    </details>
+  </section>
+
+<p class="small muted about">Everything runs in your browser — your images never leave your device. Load the downloaded LUT in Premiere (Lumetri → Creative → Look), Final Cut (Custom LUT effect), CapCut (Adjust → LUT), Resolve or After Effects.</p>
+</main>
+<footer>
+  <button id="applyBtn" class="primary" disabled>Create grade</button>
+  <button id="exportBtn" class="secondary" disabled>Export .cube</button>
+  <p id="msg" class="small muted"></p>
+</footer>
+
+<script src="js/profiles.js"></script>
+<script src="js/lutrep-core.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
