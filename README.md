@@ -81,7 +81,7 @@ npm run serve     # build, then serve the web version at http://localhost:8080
 
 `core/profiles.js` is generated from [colour-science](https://www.colour-science.org/): `pip install colour-science && python3 tools/gen_profiles.py core/profiles.js`.
 
-**Releasing:** bump `version` in `package.json`, then push a tag such as `v1.0.1`. GitHub Actions runs the tests, builds the Resolve zip and Premiere `.ccx`, and attaches them to a new release. Every push to `main` redeploys the web version to GitHub Pages.
+**Releasing:** bump `version` in `package.json` and push to `main`. Then on GitHub go to Releases → Draft a new release, create the matching tag (for example `v1.0.1`) and publish. GitHub Actions runs the tests, builds the Resolve zip and Premiere `.ccx`, and attaches them to the release. Every push to `main` redeploys the web version to GitHub Pages.
 
 ## Credits
 
