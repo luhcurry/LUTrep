@@ -6,6 +6,8 @@ A Premiere Pro panel that copies the colour grade of any reference image onto yo
 
 ## Install
 
+**Easiest: use the LUTrep installer.** Get it from the [download page](https://luhcurry.github.io/LUTrep/download.html) and tick **Premiere Pro**. It installs the panel through Creative Cloud for you. See the [install guide](../../docs/install.md) for the one-time security prompt.
+
 **Option A: double-click the `.ccx` file.** Download `LUTrep-Premiere-<version>.ccx` from the [latest release](../../releases/latest) and double-click it. Creative Cloud asks you to confirm the install, because the plugin isn't from the Adobe Marketplace. Then restart Premiere.
 
 **Option B: Adobe UXP Developer Tool** (use this if Option A doesn't work):

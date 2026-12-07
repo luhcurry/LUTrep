@@ -1,6 +1,6 @@
 name: Release
 # Runs when a release is published on GitHub (Releases → Draft a new release → tag e.g. v1.0.1 → Publish).
-# Builds the Resolve and Premiere packages, attaches them to that release, and adds the matching
+# Builds the Resolve and Premiere packages plus the Mac and Windows installers, attaches them to that release, and adds the matching
 # CHANGELOG.md section as release notes (only if the release description was left empty).
 on:
   release:
@@ -46,3 +46,8 @@ jobs:
           else
             echo "Release already has a description (or no CHANGELOG section); leaving it as is."
           fi
+  installers:
+    needs: release
+    uses: ./.github/workflows/installers.yml
+    with:
+      tag: ${{ github.event.release.tag_name || inputs.tag }}

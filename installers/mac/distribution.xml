@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LUTrep macOS installer (productbuild distribution). __VERSION__ is filled in by tools/build-mac-installer.sh -->
+<installer-gui-script minSpecVersion="2">
+    <title>LUTrep __VERSION__</title>
+    <organization>io.github.luhcurry.lutrep</organization>
+    <domains enable_localSystem="true"/>
+    <options customize="always" require-scripts="false" rootVolumeOnly="true" hostArchitectures="arm64,x86_64"/>
+    <allowed-os-versions>
+        <os-version min="11.0"/>
+    </allowed-os-versions>
+    <installation-check script="friendlyChecks()"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="LICENSE.txt" mime-type="text/plain"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <background file="background.png" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="background.png" alignment="bottomleft" scaling="none"/>
+
+    <script><![CDATA[
+    function resolveInstalled() {
+        return system.files.fileExistsAtPath('/Applications/DaVinci Resolve/DaVinci Resolve.app');
+    }
+    function premiereApp() {
+        var years = ['2030', '2029', '2028', '2027', '2026', '2025'];
+        for (var i = 0; i < years.length; i++) {
+            var name = 'Adobe Premiere Pro ' + years[i];
+            var path = '/Applications/' + name + '/' + name + '.app';
+            if (system.files.fileExistsAtPath(path)) return path;
+        }
+        return null;
+    }
+    function premiereNewEnough() {
+        var path = premiereApp();
+        if (!path) return false;
+        var bundle = system.files.bundleAtPath(path);
+        var v = bundle ? String(bundle.CFBundleShortVersionString || '') : '';
+        var parts = v.split('.');
+        var major = parseInt(parts[0], 10), minor = parseInt(parts[1] || '0', 10);
+        if (isNaN(major)) return true; // unknown version: let the user decide
+        return major > 25 || (major == 25 && minor >= 6);
+    }
+    function running(ids) {
+        for (var i = 0; i < ids.length; i++) {
+            var apps = system.applications.fromIdentifier(ids[i]);
+            if (apps && apps.length) return true;
+        }
+        return false;
+    }
+    // Warnings only: the user can always continue.
+    function friendlyChecks() {
+        var open = [];
+        if (running(['com.blackmagic-design.DaVinciResolve', 'com.blackmagic-design.DaVinciResolveLite'])) open.push('DaVinci Resolve');
+        if (running(['com.adobe.PremierePro.25', 'com.adobe.PremierePro.26', 'com.adobe.PremierePro.27', 'com.adobe.PremierePro'])) open.push('Premiere Pro');
+        if (open.length) {
+            my.result.type = 'Warning';
+            my.result.title = 'Please quit ' + open.join(' and ');
+            my.result.message = 'Save your work and quit ' + open.join(' and ') + ' before installing, so the LUTrep panel loads correctly next time you open it.';
+            return false;
+        }
+        if (premiereApp() && !premiereNewEnough()) {
+            my.result.type = 'Warning';
+            my.result.title = 'Premiere Pro needs an update';
+            my.result.message = 'LUTrep needs Premiere Pro 25.6 or later. Update Premiere in the Creative Cloud app, then run this installer again. You can still install the DaVinci Resolve panel now.';
+            return false;
+        }
+        return true;
+    }
+    ]]></script>
+
+    <choices-outline>
+        <line choice="resolve"/>
+        <line choice="premiere"/>
+        <line choice="cleanup"/>
+    </choices-outline>
+
+    <choice id="resolve"
+            title="DaVinci Resolve Studio panel"
+            description="Adds LUTrep to Workspace › Workflow Integrations in DaVinci Resolve Studio (the paid version; the free version can't load panels). Ticked automatically when DaVinci Resolve is found in Applications."
+            start_selected="resolveInstalled()">
+        <pkg-ref id="io.github.luhcurry.lutrep.resolve"/>
+    </choice>
+    <choice id="premiere"
+            title="Premiere Pro panel"
+            description="Adds LUTrep to Window › UXP Plugins in Premiere Pro 25.6 or later, through Adobe's Creative Cloud plugin installer. Ticked automatically when a compatible Premiere Pro is found."
+            start_selected="premiereNewEnough()">
+        <pkg-ref id="io.github.luhcurry.lutrep.premiere"/>
+    </choice>
+    <choice id="cleanup"
+            title="Move the installer to the Trash when finished"
+            description="After the installer closes, ejects the LUTrep disk and moves the downloaded installer to the Trash, so nothing is left in your Downloads folder. You can still restore it from the Trash."
+            start_selected="true">
+        <pkg-ref id="io.github.luhcurry.lutrep.cleanup"/>
+    </choice>
+
+    <pkg-ref id="io.github.luhcurry.lutrep.resolve" version="__VERSION__" onConclusion="none">resolve.pkg</pkg-ref>
+    <pkg-ref id="io.github.luhcurry.lutrep.premiere" version="__VERSION__" onConclusion="none">premiere.pkg</pkg-ref>
+    <pkg-ref id="io.github.luhcurry.lutrep.cleanup" version="__VERSION__" onConclusion="none">cleanup.pkg</pkg-ref>
+</installer-gui-script>

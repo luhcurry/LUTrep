@@ -1,6 +1,6 @@
 {
   "name": "lutrep",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Copy the colour grade of any reference frame onto your footage. Panels for DaVinci Resolve Studio and Premiere Pro, plus a free web version that exports .cube LUTs.",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/luhcurry/LUTrep" },

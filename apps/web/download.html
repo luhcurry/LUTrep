@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src https://api.github.com">
+<title>Download LUTrep</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/download.css">
+</head>
+<body class="dl">
+<header>
+  <a class="brand" href="./"><span class="logo"></span>LUTrep</a>
+  <div class="links">
+    <a class="chip" href="__REPO_URL__/blob/main/CHANGELOG.md" target="_blank" rel="noopener">What's new</a>
+    <a class="chip" href="__REPO_URL__" target="_blank" rel="noopener">GitHub ↗</a>
+  </div>
+</header>
+<main class="dl-main">
+  <section class="hero">
+    <h1>Get the LUTrep panel</h1>
+    <p class="muted">Copy any reference grade straight inside DaVinci Resolve Studio or Premiere Pro. Free and open source.</p>
+    <a id="mainBtn" class="button primary big" href="__REPO_URL__/releases/latest">Download LUTrep</a>
+    <p id="mainNote" class="small muted">Choose your system below.</p>
+    <p class="small"><a id="otherLink" href="#all">Other systems and downloads</a> · <a href="./">Use the web version instead (no install)</a></p>
+  </section>
+
+  <section id="guide-mac" class="card" hidden>
+    <h2><span class="n">1</span>Install on a Mac</h2>
+    <ol>
+      <li>Open <b>LUTrep-Installer-mac.dmg</b> from your Downloads, then double-click <b>Install LUTrep.pkg</b>.</li>
+      <li><b>The first time</b>, macOS will say it can't check the installer for malware, because LUTrep isn't signed by Apple yet. Click <b>Done</b>.</li>
+      <li>Open <b>System Settings › Privacy &amp; Security</b>, scroll down to <b>Security</b>, and click <b>Open Anyway</b> next to "Install LUTrep.pkg". Enter your password.</li>
+      <li>Pick DaVinci Resolve Studio and/or Premiere Pro and follow the steps. Apps found on your Mac are ticked for you.</li>
+    </ol>
+    <p class="small muted">Works on Apple silicon and Intel Macs, macOS 11 or later. You only need the Open Anyway step once per download.</p>
+  </section>
+
+  <section id="guide-win" class="card" hidden>
+    <h2><span class="n">1</span>Install on Windows</h2>
+    <ol>
+      <li>Run <b>LUTrep-Setup-Windows.exe</b> from your Downloads.</li>
+      <li><b>The first time</b>, a blue "Windows protected your PC" box may appear, because LUTrep isn't signed yet. Click <b>More info</b>, then <b>Run anyway</b>.</li>
+      <li>Click <b>Yes</b> when Windows asks to allow changes.</li>
+      <li>Pick DaVinci Resolve Studio and/or Premiere Pro and follow the steps.</li>
+    </ol>
+    <p class="small muted">Windows 10 or 11, 64-bit. To repair or remove LUTrep, run the installer again or use Settings › Apps › LUTrep.</p>
+  </section>
+
+  <section id="getting-started" class="card">
+    <h2><span class="n">2</span>Open LUTrep in your editor</h2>
+    <div class="cols">
+      <div><h3>DaVinci Resolve Studio</h3><p>Go to the <b>Color</b> page, then <b>Workspace › Workflow Integrations › LUTrep</b>.</p><p class="small muted">Needs the paid Studio version. The free version can't load panels, so use the <a href="./">web version</a> with it.</p></div>
+      <div><h3>Premiere Pro 25.6+</h3><p>Choose <b>Window › UXP Plugins › LUTrep</b>. If Creative Cloud asked about LUTrep during install, click Install first.</p></div>
+    </div>
+  </section>
+
+  <section id="all" class="card">
+    <h2>All downloads</h2>
+    <ul class="dl-list">
+      <li><a href="__REPO_URL__/releases/latest/download/LUTrep-Installer-mac.dmg">macOS installer (.dmg)</a> <span class="muted">Apple silicon + Intel</span></li>
+      <li><a href="__REPO_URL__/releases/latest/download/LUTrep-Setup-Windows.exe">Windows installer (.exe)</a> <span class="muted">Windows 10/11</span></li>
+      <li><a href="__REPO_URL__/releases/latest">Manual packages</a> <span class="muted">Resolve .zip and Premiere .ccx, for advanced users</span></li>
+      <li><a href="./">Web version</a> <span class="muted">Runs in your browser, works with any editor via .cube LUTs</span></li>
+    </ul>
+    <p id="verNote" class="small muted"></p>
+  </section>
+</main>
+<script src="js/download.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+#!/bin/bash
+# LUTrep: remove any previous version of the Resolve panel so old files don't linger.
+rm -rf "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Workflow Integration Plugins/com.lutrep.resolve"
+exit 0

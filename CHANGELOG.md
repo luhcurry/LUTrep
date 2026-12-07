@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.1
+
+### New
+- **Proper installers.** A Mac installer (`.pkg` inside a `.dmg`, one download for Apple silicon and Intel) and a Windows setup app (`.exe`). Both let you pick **DaVinci Resolve Studio**, **Premiere Pro** or both, and tick the apps they find on your computer for you.
+- **Tidy up after installing.** The installer can move itself to the Trash (Mac) or Recycle Bin (Windows) when it's done. This is on by default and you can untick it.
+- **Friendlier checks.** The installers warn you if Resolve or Premiere is still open, if Premiere is older than 25.6, and (on Windows) if Resolve looks like the free version, which can't load panels.
+- **Uninstall and repair.** Mac: *Uninstall LUTrep.pkg* is on the installer disk. Windows: LUTrep appears in *Settings → Apps*. Running the installer again repairs or adds a panel. Your LUTs are always kept.
+- **[Download page](https://luhcurry.github.io/LUTrep/download.html)** that picks the right installer for your computer and shows the one-time security steps.
+- **Update alerts** in the Resolve and Premiere panels. When a newer LUTrep is out, a small banner links to the download page. The panels check GitHub once each time they open and send nothing about you or your projects.
+
+### Note
+- The installers aren't signed yet, so the first time you open one, macOS asks you to click **Open Anyway** in *System Settings → Privacy & Security*, and Windows shows **More info → Run anyway**. See the [install guide](docs/install.md).
+- The manual packages (`LUTrep-Resolve-<version>.zip` and the Premiere `.ccx`) are still on each release.
+
 ## 1.2.0
 
 ### New

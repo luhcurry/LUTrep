@@ -1,0 +1,19 @@
+#!/bin/bash
+# LUTrep: finish the DaVinci Resolve Studio panel install.
+# - copy Blackmagic's WorkflowIntegration.node (shipped with Resolve) next to the panel
+# - create a LUT folder the panel can write to
+ROOT="/Library/Application Support/Blackmagic Design/DaVinci Resolve"
+PLUG="$ROOT/Workflow Integration Plugins/com.lutrep.resolve"
+DEV="$ROOT/Developer/Workflow Integrations"
+
+NODE=$(find "$DEV" -name WorkflowIntegration.node -path "*SamplePlugin*" 2>/dev/null | head -1)
+[ -z "$NODE" ] && NODE=$(find "$DEV" -name WorkflowIntegration.node 2>/dev/null | head -1)
+if [ -n "$NODE" ]; then
+  cp "$NODE" "$PLUG/" && echo "LUTrep: copied $NODE"
+else
+  echo "LUTrep: WorkflowIntegration.node not found (is DaVinci Resolve Studio installed?). The panel will ask you to run the installer again after installing Resolve."
+fi
+
+mkdir -p "$ROOT/LUT/LUTrep"
+chmod 777 "$ROOT/LUT/LUTrep"
+exit 0
