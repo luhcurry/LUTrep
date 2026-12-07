@@ -1,11 +1,24 @@
 name: Installers
 # Builds and smoke-tests the macOS .pkg/.dmg and Windows setup .exe on every push and pull request.
 # Also called by release.yml (with `tag`) to attach them to a published release.
+# Branch pushes and pull requests only run this when installer-related files change (website-only
+# changes don't need the slow macOS runner). Releases always build and test both installers.
 on:
   push:
     branches: ['**']
-    paths-ignore: ['**.md', 'docs/**']
+    paths:
+      - 'installers/**'
+      - 'tools/build.mjs'
+      - 'tools/*-installer.*'
+      - 'apps/resolve/**'
+      - 'apps/premiere/manifest.json'
   pull_request:
+    paths:
+      - 'installers/**'
+      - 'tools/build.mjs'
+      - 'tools/*-installer.*'
+      - 'apps/resolve/**'
+      - 'apps/premiere/manifest.json'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -14,6 +27,10 @@ on:
         required: true
 permissions:
   contents: write
+concurrency:
+  # a newer push to the same branch cancels an older run that's still waiting
+  group: installers-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ !inputs.tag }}
 jobs:
   mac:
     runs-on: macos-latest
