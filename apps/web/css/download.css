@@ -1,12 +1,13 @@
 body.dl { min-height: 100vh; }
 .dl header .brand { color: var(--text); text-decoration: none; }
 .dl header .links { display: flex; gap: 6px; }
-.dl header .links .chip { max-width: none; text-decoration: none; }
+.dl header .links .chip { max-width: none; text-decoration: none; color: var(--muted); }
+.dl header .links .chip:hover { color: var(--link); }
 .dl-main { display: block !important; border: none !important; grid-template-columns: none !important; max-width: 720px; width: 100%; margin: 0 auto; padding: 24px 16px 48px; overflow: visible; }
-.dl a { color: var(--accent); }
+.dl a { color: var(--link); }
 .hero { text-align: center; padding: 24px 0 16px; }
 .hero h1 { font-size: 26px; margin: 0 0 8px; }
-.hero .big { font-size: 16px; padding: 13px 28px; border-radius: 10px; margin: 14px 0 6px; text-decoration: none; color: #1a1408; }
+.hero .big { font-size: 16px; padding: 13px 28px; border-radius: 10px; margin: 14px 0 6px; text-decoration: none; color: var(--on-accent); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px 18px 14px; margin-top: 16px; }
 .card ol { padding-left: 20px; margin: 4px 0; }
 .card li { margin: 6px 0; }

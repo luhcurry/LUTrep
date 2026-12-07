@@ -769,7 +769,7 @@
   }
 
   const api = {
-    SLIDERS, formatSlider, VERSION: '1.2.1',
+    SLIDERS, formatSlider, VERSION: '1.2.2',
     listProfiles, makeConverter, fit, buildGrade, bakeLut, bakeConversionLut, toCube, identityLut,
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,
