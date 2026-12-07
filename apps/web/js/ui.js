@@ -12,6 +12,7 @@
     settings: Object.assign({}, CC.DEFAULTS, { exposure: 0 }),
     ref: null, refName: 'reference', frame: null, model: null, lut: null,
     before: null, after: null, view: 'split', split: 0.5,
+    display: 'rec709', frameBlob: null, frameName: 'photo',
   };
 
   // ------------------------------------------------------------ setup
@@ -64,9 +65,11 @@
       refit();
     } catch (e) { msg('Could not read that image: ' + e.message, 'err'); }
   }
-  async function setFrame(blob, label) {
+  async function setFrame(blob, label, fromFile) {
     try {
       state.frame = await decode(blob, 640);
+      state.frameBlob = fromFile ? blob : null;
+      state.frameName = (label || 'photo').replace(/\.[^.]+$/, '');
       $('frameInfo').textContent = label + ' · ' + state.frame.width + '×' + state.frame.height;
       refit();
     } catch (e) { msg('Could not read the frame: ' + e.message, 'err'); }
@@ -84,23 +87,103 @@
     if (item) { e.preventDefault(); setReference(item.getAsFile(), 'pasted reference'); }
   });
   // frame: file or drop on preview
-  $('frameFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) setFrame(f, f.name); });
+  $('frameFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) setFrame(f, f.name, true); });
   const stage = $('stage');
   stage.addEventListener('dragover', (e) => e.preventDefault());
-  stage.addEventListener('drop', (e) => { e.preventDefault(); const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/')); if (f) setFrame(f, f.name); });
+  stage.addEventListener('drop', (e) => { e.preventDefault(); const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/')); if (f) setFrame(f, f.name, true); });
+
+  // ------------------------------------------------------------ video / photo mode
+  const MODE_LABELS = { rec709: 'Video', srgb: 'Photo' };
+  function setMode(display) {
+    state.display = display === 'srgb' ? 'srgb' : 'rec709';
+    const photo = state.display === 'srgb';
+    document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.display));
+    $('step2Title').textContent = photo ? 'Your photo' : 'Your footage';
+    $('frameLabel').textContent = photo ? 'Load photo…' : 'Load frame image…';
+    $('profileRow').hidden = photo;
+    if (photo) sel.value = 'rec709';
+    $('photoActions').hidden = !photo;
+    $('applyBtn').className = photo ? 'secondary' : 'primary';
+    const av = $('aboutVideo'), ap = $('aboutPhoto');
+    if (av && ap && !host) { av.hidden = photo; ap.hidden = !photo; }
+    if (!state.frame) $('frameInfo').textContent = photo ? 'No photo yet. JPEG, PNG, TIFF* or HEIC* exported from your editor (*if your browser can open it).' : 'No frame yet.';
+    try { localStorage.setItem('lutrep.mode', state.display); } catch (_) {}
+    refit();
+  }
+  if (!host) {
+    for (const d of CC.listDisplays()) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.mode = d.key; b.textContent = MODE_LABELS[d.key] || d.label; b.title = d.label;
+      b.setAttribute('role', 'radio');
+      b.addEventListener('click', () => setMode(d.key));
+      $('modeSeg').appendChild(b);
+    }
+  } else {
+    $('modeSeg').hidden = true;
+  }
+
+  // ------------------------------------------------------------ full-resolution photo export
+  const nextFrame = () => new Promise((r) => setTimeout(r, 0));
+  async function renderFullRes(bmp, maxArea) {
+    let W = bmp.width, H = bmp.height, scale = 1;
+    if (W * H > maxArea) { scale = Math.sqrt(maxArea / (W * H)); W = Math.floor(W * scale); H = Math.floor(H * scale); }
+    const out = document.createElement('canvas'); out.width = W; out.height = H;
+    const og = out.getContext('2d', { willReadFrequently: true });
+    if (!og) return null;
+    og.imageSmoothingQuality = 'high';
+    og.drawImage(bmp, 0, 0, W, H); // whole photo once, then grade it in tiles (no seams, bounded memory per step)
+    const T = 1024, total = Math.ceil(W / T) * Math.ceil(H / T); let done = 0;
+    for (let y = 0; y < H; y += T) for (let x = 0; x < W; x += T) {
+      const w = Math.min(T, W - x), h = Math.min(T, H - y);
+      const id = og.getImageData(x, y, w, h);
+      CC.applyLutToRGBA(state.lut, id.data);
+      og.putImageData(id, x, y);
+      if (++done % 4 === 0) { msg(`Grading full-resolution photo… ${Math.round((100 * done) / total)}%`); await nextFrame(); }
+    }
+    return { canvas: out, scaled: scale < 1, W, H };
+  }
+  async function exportPhoto() {
+    if (!state.lut || !state.frameBlob) return;
+    const btn = $('photoBtn'); btn.disabled = true;
+    try {
+      msg('Reading full-resolution photo…'); await nextFrame();
+      const bmp = await createImageBitmap(state.frameBlob);
+      const type = $('photoFormat').value, ext = type === 'image/png' ? 'png' : 'jpg';
+      let blob = null, res = null;
+      // Try full size (up to 120 MP), then fall back to the 16.7 MP limit some browsers (e.g. Safari on iPhone) impose.
+      for (const maxArea of [120e6, 16777216]) {
+        res = await renderFullRes(bmp, maxArea);
+        if (!res) continue;
+        msg('Saving…'); await nextFrame();
+        blob = await new Promise((r) => res.canvas.toBlob(r, type, 0.95));
+        res.canvas.width = res.canvas.height = 0;
+        if (blob) break;
+      }
+      if (bmp.close) bmp.close();
+      if (!blob) throw new Error('your browser could not create an image this large');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = `${state.frameName}_LUTrep.${ext}`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      msg(`Saved ${a.download} (${res.W}×${res.H}${res.scaled ? ', reduced to fit your browser' : ''}).`, 'ok');
+    } catch (e) {
+      msg('Could not export the photo: ' + e.message, 'err');
+    } finally { updateButtons(); }
+  }
+  $('photoBtn').addEventListener('click', exportPhoto);
 
   // ------------------------------------------------------------ matching
   function refit() {
     if (!state.ref || !state.frame) { updateButtons(); return; }
     try {
-      state.model = CC.fit(state.frame, state.ref, { profile: sel.value, exposure: state.settings.exposure });
+      state.model = CC.fit(state.frame, state.ref, { profile: sel.value, exposure: state.settings.exposure, display: state.display });
       rebuild();
     } catch (e) { msg('Match failed: ' + e.message, 'err'); }
   }
   function rebuild() {
     if (!state.model) return;
     state.lut = CC.bakeLut(state.model, state.settings, 33);
-    const conv = CC.bakeConversionLut(sel.value, state.settings.exposure, 33);
+    const conv = CC.bakeConversionLut(sel.value, state.settings.exposure, 33, state.display);
     state.before = CC.applyLutToImage(conv, state.frame);
     state.after = CC.applyLutToImage(state.lut, state.frame);
     draw(); updateButtons();
@@ -154,9 +237,12 @@
   window.addEventListener('resize', () => { if (state.view === 'split') positionDivider(); });
 
   // ------------------------------------------------------------ actions
-  function updateButtons() { const ready = !!state.lut; $('applyBtn').disabled = !ready; $('exportBtn').disabled = !ready; }
+  function updateButtons() {
+    const ready = !!state.lut; $('applyBtn').disabled = !ready; $('exportBtn').disabled = !ready;
+    $('photoBtn').disabled = !(ready && state.frameBlob);
+  }
   function msg(text, kind) { const m = $('msg'); m.textContent = text; m.className = 'small ' + (kind || 'muted'); }
-  function cubeText() { return CC.toCube(state.lut, 'LUTrep - ' + state.refName); }
+  function cubeText() { return CC.toCube(state.lut, 'LUTrep - ' + state.refName + (state.display === 'srgb' ? ' (sRGB)' : '')); }
   function download(text, name) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
@@ -165,7 +251,7 @@
 
   $('applyBtn').addEventListener('click', async () => {
     if (!state.lut) return;
-    if (!host) { download(cubeText(), 'LUTrep_' + state.refName); msg('LUT downloaded — load it on a node in your editor.', 'ok'); return; }
+    if (!host) { download(cubeText(), 'LUTrep_' + state.refName + (state.display === 'srgb' ? '_sRGB' : '')); msg('LUT downloaded — load it on a node in your editor.', 'ok'); return; }
     msg('Applying…');
     const r = await host.applyLut(cubeText(), state.refName);
     msg(r.ok ? `Grade applied to node 1 of “${r.clip}”.` : r.error, r.ok ? 'ok' : 'err');
@@ -202,6 +288,14 @@
   } else {
     $('applyBtn').textContent = 'Download LUT';
     $('exportBtn').hidden = true;
+  }
+  // start in the mode from the link (#photo) or the last one used
+  if (!host) {
+    let start = 'rec709';
+    try { start = localStorage.getItem('lutrep.mode') || start; } catch (_) {}
+    if (/photo/i.test(location.hash)) start = 'srgb';
+    if (/video/i.test(location.hash)) start = 'rec709';
+    setMode(start);
   }
   updateButtons();
 })();

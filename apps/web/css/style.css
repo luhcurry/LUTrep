@@ -57,3 +57,10 @@ a.chip { text-decoration: none; color: var(--text); }
 a.chip:hover { color: var(--accent); }
 .about { margin: 18px 0 4px; }
 @media (min-width: 900px) { body { max-width: 560px; margin: 0 auto; border-left: 1px solid var(--line); border-right: 1px solid var(--line); } }
+
+.seg { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 3px; margin-bottom: 10px; gap: 2px; }
+.seg button { background: none; color: var(--muted); padding: 5px 12px; border-radius: 7px; font-size: 12.5px; }
+.seg button.active { background: #2c2c32; color: var(--text); }
+.photo-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+.photo-actions .primary { flex: 1; }
+.about a { color: var(--accent); }

@@ -122,3 +122,44 @@ test('slider definitions cover every default setting', () => {
     assert.ok(k in GL.DEFAULTS, k);
   }
 });
+
+// ---------- photo (sRGB) mode ----------
+test('sRGB transfer round-trips and matches the standard curve', () => {
+  const T = GL.transfer('srgb');
+  for (const v of [0, 0.02, 0.04045, 0.2, 0.5, 0.9, 1]) assert.ok(Math.abs(T.toDisp(T.toLin(v)) - v) < 1e-5, String(v));
+  assert.ok(Math.abs(T.toLin(0.5) - 0.214041) < 1e-5);
+  assert.deepEqual(GL.listDisplays().map((d) => d.key), ['rec709', 'srgb']);
+});
+
+test('photo mode: self-match is near identity', () => {
+  const img = fixture('coffee');
+  const m = GL.fit(img, img, { profile: 'rec709', display: 'srgb' });
+  assert.equal(m.display, 'srgb');
+  const out = GL.applyLutToImage(GL.bakeLut(m, { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1 }, 33), img);
+  assert.ok(oklabDistance(out, img.data) < 1.5);
+});
+
+test('photo mode: same-scene match recovers a known look', () => {
+  const src = fixture('astronaut'), ref = look(src);
+  const m = GL.fit(src, ref, { profile: 'rec709', display: 'srgb' });
+  const out = GL.applyLutToImage(GL.bakeLut(m, { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 }, 33), src);
+  assert.ok(oklabDistance(out, ref.data) < oklabDistance(src.data, ref.data) * 0.5);
+});
+
+test('photo mode: log footage converts to a sensible sRGB grey', () => {
+  const g = PROFILES.slog3_sg3c.grey, out = GL.makeConverter('slog3_sg3c', 0, 'srgb')(g, g, g, [0, 0, 0]);
+  assert.ok(out[0] > 0.4 && out[0] < 0.6, String(out[0]));
+});
+
+test('fast RGBA LUT path matches the reference trilinear lookup', () => {
+  const img = fixture('chelsea');
+  const lut = GL.bakeLut(GL.fit(img, look(fixture('coffee')), {}), {}, 33);
+  const fast = GL.applyLutToRGBA(lut, new Uint8ClampedArray(img.data));
+  const o = [0, 0, 0]; let maxd = 0;
+  for (let i = 0; i < img.data.length; i += 4) {
+    GL.sampleLut(lut, img.data[i] / 255, img.data[i + 1] / 255, img.data[i + 2] / 255, o);
+    for (let c = 0; c < 3; c++) maxd = Math.max(maxd, Math.abs(fast[i + c] - Math.round(o[c] * 255)));
+    assert.equal(fast[i + 3], img.data[i + 3]);
+  }
+  assert.ok(maxd <= 1, 'max diff ' + maxd);
+});

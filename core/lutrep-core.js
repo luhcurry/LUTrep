@@ -19,9 +19,18 @@
   const lerp = (a, b, t) => a + (b - a) * t;
   const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
 
-  // ---------- display transfer (Rec.709 / BT.1886 gamma 2.4) ----------
+  // ---------- display transfers ----------
+  // Video: Rec.709 / BT.1886 (gamma 2.4). Photo: sRGB (IEC 61966-2-1 piecewise curve).
   const toLin = (v) => (v <= 0 ? 0 : Math.pow(v, 2.4));
   const toDisp = (v) => (v <= 0 ? 0 : Math.pow(v, 1 / 2.4));
+  const srgbToLin = (v) => (v <= 0 ? 0 : v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+  const srgbToDisp = (v) => (v <= 0 ? 0 : v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+  const TRANSFERS = {
+    rec709: { key: 'rec709', label: 'Video (Rec.709)', toLin, toDisp },
+    srgb: { key: 'srgb', label: 'Photo (sRGB)', toLin: srgbToLin, toDisp: srgbToDisp },
+  };
+  const transfer = (display) => TRANSFERS[display] || TRANSFERS.rec709;
+  const listDisplays = () => Object.values(TRANSFERS).map((t) => ({ key: t.key, label: t.label }));
 
   // ---------- Oklab (Björn Ottosson) on linear Rec.709 primaries ----------
   function linToOklab(r, g, b, o) {
@@ -58,9 +67,10 @@
     return out;
   }
 
-  /** Returns fn(r,g,b,out) mapping camera code values (0..1) to Rec.709 display values (0..1). */
-  function makeConverter(key, exposureStops) {
+  /** Returns fn(r,g,b,out) mapping camera code values (0..1) to display values (0..1) in `display` (rec709 | srgb). */
+  function makeConverter(key, exposureStops, display) {
     const ev = Math.pow(2, exposureStops || 0);
+    const { toLin, toDisp } = transfer(display);
     if (!key || key === 'rec709') {
       if (!exposureStops) return (r, g, b, o) => { o[0] = r; o[1] = g; o[2] = b; return o; };
       return (r, g, b, o) => { o[0] = toDisp(toLin(r) * ev); o[1] = toDisp(toLin(g) * ev); o[2] = toDisp(toLin(b) * ev); return o; };
@@ -126,7 +136,7 @@
   }
 
   /** Samples up to maxSamples pixels, converts with `convert`, returns Oklab arrays. */
-  function sampleOklab(img, convert, maxSamples) {
+  function sampleOklab(img, convert, maxSamples, toLin) {
     const box = detectBars(img);
     const W = box.x1 - box.x0, H = box.y1 - box.y0;
     const stride = Math.max(1, Math.floor(Math.sqrt((W * H) / (maxSamples || 60000))));
@@ -258,15 +268,16 @@
    */
   function fit(frame, ref, opts) {
     opts = opts || {};
-    const convert = makeConverter(opts.profile, opts.exposure);
-    const S = sampleOklab(frame, convert, 60000);
-    const R = sampleOklab(ref, makeConverter('rec709'), 60000);
+    const display = transfer(opts.display).key;
+    const convert = makeConverter(opts.profile, opts.exposure, display);
+    const S = sampleOklab(frame, convert, 60000, transfer(display).toLin);
+    const R = sampleOklab(ref, makeConverter('rec709', 0, display), 60000, transfer(display).toLin);
     const cdfS = buildCdf(S.L), cdfR = buildCdf(R.L);
     const qS = quantiles(S.L), qR = quantiles(R.L);
     const muS = mean(S.L), muR = mean(R.L);
     const sdS = std(S.L, muS), sdR = std(R.L, muR);
     return {
-      profile: opts.profile || 'rec709', exposure: opts.exposure || 0,
+      profile: opts.profile || 'rec709', exposure: opts.exposure || 0, display,
       cdfS, qR, qS, muS, muR, sdS, sdR,
       zS: zoneStats(S, cdfS), zR: zoneStats(R, cdfR),
       nS: neutralTints(S, cdfS), nR: neutralTints(R, cdfR),
@@ -302,6 +313,7 @@
   /** Builds the per-pixel grade function from a fitted model + slider settings. */
   function buildGrade(model, settings) {
     const o = Object.assign({}, DEFAULTS, settings || {});
+    const { toLin, toDisp } = transfer(model.display);
     // `scene` = how much to trust that footage and reference show similar content.
     // 1 = same scene (full statistical match); 0 = different scene (only copy what is content-independent).
     const al = clamp(o.scene, 0, 1);
@@ -388,7 +400,7 @@
   /** Bakes camera conversion + grade into a 3D LUT (Float32Array, r fastest). */
   function bakeLut(model, settings, size) {
     size = size || 33;
-    const convert = makeConverter(model.profile, model.exposure);
+    const convert = makeConverter(model.profile, model.exposure, model.display);
     const grade = buildGrade(model, settings);
     const lut = new Float32Array(size * size * size * 3);
     const d = [0, 0, 0], o = [0, 0, 0];
@@ -402,9 +414,9 @@
   }
 
   /** Conversion only (no grade), e.g. for the "before" view of log footage. */
-  function bakeConversionLut(profile, exposure, size) {
+  function bakeConversionLut(profile, exposure, size, display) {
     size = size || 33;
-    const convert = makeConverter(profile, exposure);
+    const convert = makeConverter(profile, exposure, display);
     const lut = new Float32Array(size * size * size * 3), d = [0, 0, 0];
     let i = 0;
     for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
@@ -452,8 +464,35 @@
     return o;
   }
 
-  /** Applies a LUT to an RGBA image, returns a new Uint8ClampedArray RGBA. */
+  /**
+   * Fast in-place trilinear LUT application on 8-bit RGBA pixels (alpha untouched).
+   * Used for previews and for full-resolution photo export.
+   */
+  function applyLutToRGBA(lut, px) {
+    const S = lut.size, n = S - 1, d = lut.data, S2 = S * S, f = n / 255;
+    for (let i = 0; i < px.length; i += 4) {
+      const x = px[i] * f, y = px[i + 1] * f, z = px[i + 2] * f;
+      const x0 = x >= n ? n - 1 : x | 0, y0 = y >= n ? n - 1 : y | 0, z0 = z >= n ? n - 1 : z | 0;
+      const fx = x - x0, fy = y - y0, fz = z - z0;
+      const i000 = (z0 * S2 + y0 * S + x0) * 3, i100 = i000 + 3, i010 = i000 + S * 3, i110 = i010 + 3;
+      const i001 = i000 + S2 * 3, i101 = i001 + 3, i011 = i001 + S * 3, i111 = i011 + 3;
+      for (let c = 0; c < 3; c++) {
+        const c00 = d[i000 + c] + (d[i100 + c] - d[i000 + c]) * fx, c10 = d[i010 + c] + (d[i110 + c] - d[i010 + c]) * fx;
+        const c01 = d[i001 + c] + (d[i101 + c] - d[i001 + c]) * fx, c11 = d[i011 + c] + (d[i111 + c] - d[i011 + c]) * fx;
+        const c0 = c00 + (c10 - c00) * fy, c1 = c01 + (c11 - c01) * fy;
+        px[i + c] = (c0 + (c1 - c0) * fz) * 255 + 0.5;
+      }
+    }
+    return px;
+  }
+
+  /** Applies a LUT to an image, returns a new Uint8ClampedArray RGBA. */
   function applyLutToImage(lut, img) {
+    const isFloat = img.data instanceof Float32Array || img.data instanceof Float64Array;
+    if (!isFloat && (img.channels || 4) === 4) {
+      const out = new Uint8ClampedArray(img.data);
+      return applyLutToRGBA(lut, out);
+    }
     const out = new Uint8ClampedArray(img.width * img.height * 4);
     const get = pixelGetter(img), px = [0, 0, 0], o = [0, 0, 0];
     for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
@@ -491,9 +530,10 @@
   }
 
   const api = {
-    SLIDERS, formatSlider, VERSION: '1.0.0',
+    SLIDERS, formatSlider, VERSION: '1.1.0',
     listProfiles, makeConverter, fit, buildGrade, bakeLut, bakeConversionLut, toCube, identityLut,
-    sampleLut, applyLutToImage, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
+    sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
+    listDisplays, transfer,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.LUTrep = api;
