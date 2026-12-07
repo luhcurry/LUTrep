@@ -67,7 +67,7 @@ Filename: "https://luhcurry.github.io/LUTrep/download.html#getting-started"; Des
 Type: filesandordirs; Name: "{commonappdata}\Blackmagic Design\DaVinci Resolve\Support\Workflow Integration Plugins\com.lutrep.resolve"
 
 [UninstallRun]
-Filename: "{commonpf}\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"; Parameters: "/remove LUTrep"; Flags: runhidden waituntilterminated skipifdoesntexist runasoriginaluser; RunOnceId: "RemovePremierePanel"
+Filename: "{commonpf}\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"; Parameters: "/remove LUTrep"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemovePremierePanel"
 
 [Code]
 const
