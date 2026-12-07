@@ -144,13 +144,13 @@ begin
   Result := True;
   if CurPageID = wpSelectComponents then begin
     if WizardIsComponentSelected('resolve') and not ResolveIsStudio then
-      if MsgBox('This looks like the free version of DaVinci Resolve. Panels only load in DaVinci Resolve Studio.' + #13#10#13#10 +
-        'Install the Resolve panel anyway?', mbConfirmation, MB_YESNO) = IDNO then begin Result := False; Exit; end;
+      if SuppressibleMsgBox('This looks like the free version of DaVinci Resolve. Panels only load in DaVinci Resolve Studio.' + #13#10#13#10 +
+        'Install the Resolve panel anyway?', mbConfirmation, MB_YESNO, IDYES) = IDNO then begin Result := False; Exit; end;
     if WizardIsComponentSelected('premiere') and not PremiereNewEnough then
-      if MsgBox('Your Premiere Pro looks older than 25.6, which LUTrep needs. Update Premiere in the Creative Cloud app first.' + #13#10#13#10 +
-        'Install the Premiere panel anyway?', mbConfirmation, MB_YESNO) = IDNO then begin Result := False; Exit; end;
+      if SuppressibleMsgBox('Your Premiere Pro looks older than 25.6, which LUTrep needs. Update Premiere in the Creative Cloud app first.' + #13#10#13#10 +
+        'Install the Premiere panel anyway?', mbConfirmation, MB_YESNO, IDYES) = IDNO then begin Result := False; Exit; end;
   end;
-  if CurPageID = wpReady then begin
+  if (CurPageID = wpReady) and not WizardSilent then begin
     repeat
       Running := '';
       if WizardIsComponentSelected('resolve') and ProcessRunning('Resolve.exe') then Running := Running + #13#10 + '  • DaVinci Resolve';
