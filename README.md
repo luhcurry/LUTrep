@@ -29,7 +29,7 @@ Give LUTrep a screenshot of a look you like and a frame of your footage. It buil
 | **DaVinci Resolve Studio** | [Resolve panel](apps/resolve/README.md) | Grabs the frame and applies the grade to node 1 in one click |
 | **Premiere Pro 25.6+** | [Premiere panel](apps/premiere/README.md) | Grabs the frame at the playhead, saves the look into Lumetri (auto-apply is experimental) |
 | **Anything else**: Final Cut Pro, CapCut, After Effects, free Resolve, Vegas… | [Web version](https://luhcurry.github.io/LUTrep/) | Load a still, download a `.cube` LUT |
-| **Photos**: Photoshop, Affinity Photo, darktable, Lightroom, Capture One | [Web version, Photo mode](https://luhcurry.github.io/LUTrep/#photo) | Opens camera RAW, JPEG and PNG. Gives a graded full-resolution photo (JPEG, PNG or 16-bit TIFF) or an sRGB `.cube` LUT. See the [photo guide](docs/photo.md) |
+| **Photos**: Lightroom, Camera Raw, Photoshop, Affinity Photo, darktable, Capture One | [Web version, Photo mode](https://luhcurry.github.io/LUTrep/#photo) | Opens camera RAW, JPEG and PNG. Gives a graded full-resolution photo (JPEG, PNG or 16-bit TIFF), an sRGB `.cube` LUT, or a Lightroom/Camera Raw profile (`.xmp`). See the [photo guide](docs/photo.md) |
 
 Downloads for the panels are on the [Releases page](../../releases/latest).
 
@@ -43,7 +43,7 @@ Downloads for the panels are on the [Releases page](../../releases/latest).
 
 If your footage is log, pick its profile in LUTrep and turn off your editor's own log conversion for that clip, so the conversion isn't applied twice.
 
-For photo editors, use **Photo mode**: its LUTs are built for sRGB images. Step-by-step guides for Photoshop, Affinity Photo, darktable, Lightroom and Capture One are in [docs/photo.md](docs/photo.md).
+For photo editors, use **Photo mode**: its LUTs are built for sRGB images. It can also save the look as a **Lightroom / Camera Raw profile** (`.xmp`). Step-by-step guides for Lightroom, Camera Raw, Photoshop, Affinity Photo, darktable and Capture One are in [docs/photo.md](docs/photo.md).
 
 ## How it works
 

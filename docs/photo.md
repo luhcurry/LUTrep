@@ -25,6 +25,7 @@ For exported photos, use JPEG or PNG. Chrome and Firefox can't open TIFF files, 
 5. Download your result:
    - **Download graded photo:** the full-resolution photo with the look applied, as JPEG or PNG. RAW files can also be saved as **16-bit TIFF**, which keeps the most detail for further editing.
    - **Download LUT:** a `.cube` file (its name ends in `_sRGB`) for the editors below. It's built for ordinary sRGB photos, even when you matched a RAW file.
+   - **Lightroom profile:** an `.xmp` creative profile for Lightroom and Camera Raw (see below).
 
 Everything runs in your browser. Your photos are never uploaded anywhere.
 
@@ -54,12 +55,34 @@ If your document isn't in sRGB (for example Adobe RGB or ProPhoto RGB), first us
 
 darktable places this module after filmic and expects a neutral image, which suits LUTrep's LUTs.
 
-### Lightroom and Capture One
+### Lightroom and Camera Raw
 
-Neither app loads `.cube` files directly. Until LUTrep can export Lightroom profiles and Capture One ICC profiles, use one of these:
+Recent Adobe versions open `.cube` files directly. Older versions, and the cloud-based Lightroom app, use LUTrep's **Lightroom profile** (`.xmp`) instead. Either way, the look appears as a profile with an **Amount** slider.
 
-- **Easiest:** open the RAW file in LUTrep, grade it, then use **Download graded photo** as a 16-bit TIFF and import that into Lightroom or Capture One.
-- **Lightroom → Photoshop round trip:** in Lightroom, **Photo → Edit In → Adobe Photoshop**, add the LUT as in the Photoshop steps above, then save. The graded copy appears in Lightroom next to the original.
+**Option A: the `.cube` file (current versions)**
+
+- **Lightroom Classic:** in Develop, click the **Profile** thumbnail in the Basic panel and choose **Browse**. Click **+**, choose **Import Profiles**, and pick the `.cube` file. ([Adobe Community](https://community.adobe.com/questions-675/import-cube-files-not-possible-1658867))
+- **Camera Raw:** open **Color Grading**, expand **Apply LUT**, open the **Select** menu, choose **Choose a file** and pick the `.cube` file. Camera Raw accepts LUTs up to 64 points. ([Adobe Help](https://helpx.adobe.com/camera-raw/desktop/edit-and-enhance-images/tone-and-color/apply-luts-to-photos-in-camera-raw.html))
+
+**Option B: the Lightroom profile (`.xmp`, any recent version)**
+
+1. In LUTrep, click **Lightroom profile**.
+2. Import it:
+   - **Lightroom Classic:** Develop → **Profile Browser** → **+** → **Import Profiles**, then pick the `.xmp`.
+   - **Lightroom (cloud):** **File → Import Profiles & Presets**.
+   - **Camera Raw:** copy the file into the Camera Raw `Settings` folder and restart Photoshop:
+     - macOS: `~/Library/Application Support/Adobe/CameraRaw/Settings/`
+     - Windows: `%APPDATA%\Adobe\CameraRaw\Settings\`
+3. The profile appears in the Profile Browser in a group called **LUTrep**. It works on RAW files and JPEGs.
+
+The profile stores the look as an Adobe RGB table: 32 points, sRGB, with an Amount range of 0 to 200%. That's the same kind of table Adobe's own creative profiles use. LUTrep builds it following independent open-source implementations of the format, and the tests check it byte by byte. It hasn't been tested inside every version of Lightroom, though, so please [open an issue](https://github.com/luhcurry/LUTrep/issues) if a profile doesn't load.
+
+### Capture One
+
+Capture One doesn't support LUTs. Use one of these instead:
+
+- **Easiest:** open the RAW file in LUTrep, grade it, then use **Download graded photo** as a **16-bit TIFF** and import that into Capture One.
+- **Photoshop round trip:** in Capture One, **Edit With → Photoshop**, add the LUT as in the Photoshop steps above, then save.
 
 ## Limitations
 

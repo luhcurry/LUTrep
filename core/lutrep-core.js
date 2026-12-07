@@ -594,6 +594,154 @@
     }
   }
 
+  // ---------- Adobe Lightroom / Camera Raw creative profile (.xmp) ----------
+  // An Adobe "RGBTable" look: a 3D table of 16-bit offsets from identity (red outermost, blue innermost),
+  // tagged sRGB primaries + sRGB curve, zlib-compressed, prefixed with its length and written in Adobe's
+  // base-85 alphabet. The table's id is the MD5 of the uncompressed table. Format as implemented by the
+  // DNG SDK's dng_rgb_table and matched by independent open-source encoders/decoders.
+  const ADOBE85 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?`\'|()[]{}@%$#';
+
+  function adobe85(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 4) {
+      const n = Math.min(4, bytes.length - i);
+      let v = 0;
+      for (let k = n - 1; k >= 0; k--) v = v * 256 + bytes[i + k];
+      for (let k = 0; k <= n && k < 5; k++) { s += ADOBE85[v % 85]; v = Math.floor(v / 85); }
+    }
+    return s;
+  }
+
+  /** MD5 (RFC 1321) → uppercase hex. */
+  function md5Hex(bytes) {
+    const K = new Uint32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+    const len = bytes.length, padded = new Uint8Array(((len + 8) >> 6 << 6) + 64);
+    padded.set(bytes); padded[len] = 0x80;
+    const dv = new DataView(padded.buffer);
+    dv.setUint32(padded.length - 8, (len * 8) >>> 0, true); dv.setUint32(padded.length - 4, Math.floor(len / 536870912), true);
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    const M = new Uint32Array(16);
+    for (let off = 0; off < padded.length; off += 64) {
+      for (let i = 0; i < 16; i++) M[i] = dv.getUint32(off + i * 4, true);
+      let A = a0, B = b0, C = c0, D = d0;
+      for (let i = 0; i < 64; i++) {
+        let F, g;
+        if (i < 16) { F = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+        const sft = S[(i >> 4) * 4 + (i % 4)];
+        const t = (A + F + K[i] + M[g]) >>> 0;
+        A = D; D = C; C = B; B = (B + ((t << sft) | (t >>> (32 - sft)))) >>> 0;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    let hex = '';
+    for (const w of [a0, b0, c0, d0]) for (let k = 0; k < 4; k++) hex += ((w >>> (8 * k)) & 255).toString(16).padStart(2, '0');
+    return hex.toUpperCase();
+  }
+
+  /** Binary RGBTable block for a display-referred sRGB LUT (size 2..32). */
+  function adobeTableBlock(lut) {
+    const S = lut.size;
+    if (S < 2 || S > 32) throw new Error('Lightroom profiles hold tables of 2 to 32 points');
+    const n = S * S * S, buf = new ArrayBuffer(16 + n * 6 + 28), dv = new DataView(buf);
+    dv.setUint32(0, 1, true); dv.setUint32(4, 1, true); dv.setUint32(8, 3, true); dv.setUint32(12, S, true);
+    const nop = (i) => Math.floor((i * 65535 + (S >> 1)) / (S - 1));
+    let o = 16;
+    for (let r = 0; r < S; r++) for (let g = 0; g < S; g++) for (let b = 0; b < S; b++) {
+      const i = ((b * S + g) * S + r) * 3; // LUTrep tables are red-fastest; Adobe's are blue-fastest
+      const ref = [nop(r), nop(g), nop(b)];
+      for (let c = 0; c < 3; c++) {
+        const v = Math.round(clamp(lut.data[i + c], 0, 1) * 65535);
+        dv.setUint16(o, (v - ref[c]) & 0xffff, true); o += 2;
+      }
+    }
+    dv.setUint32(o, 0, true);        // primaries: sRGB
+    dv.setUint32(o + 4, 1, true);    // encoding: sRGB curve
+    dv.setUint32(o + 8, 0, true);    // gamut: clip
+    dv.setFloat64(o + 12, 0, true);  // minimum Amount
+    dv.setFloat64(o + 20, 2, true);  // maximum Amount (200%)
+    return new Uint8Array(buf);
+  }
+
+  async function zlibDeflate(bytes) {
+    if (typeof CompressionStream !== 'undefined') {
+      const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    return new Uint8Array(require('zlib').deflateSync(bytes, { level: 9 })); // Node
+  }
+
+  const xmlEsc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  function randomHex32() {
+    const b = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+  }
+
+  /**
+   * Builds a Lightroom / Camera Raw creative profile (.xmp text) from a display-referred sRGB LUT (≤ 32 points).
+   * Shows up in the Profile Browser under `group`, with an Amount slider (0–200%).
+   */
+  async function toAdobeProfile(lut, opts) {
+    opts = opts || {};
+    const block = adobeTableBlock(lut);
+    const id = md5Hex(block);
+    const z = await zlibDeflate(block);
+    const payload = new Uint8Array(4 + z.length);
+    new DataView(payload.buffer).setUint32(0, block.length, true);
+    payload.set(z, 4);
+    const enc = adobe85(payload);
+    const name = xmlEsc(opts.name || 'LUTrep look'), group = xmlEsc(opts.group || 'LUTrep');
+    const uuid = opts.uuid || randomHex32();
+    return `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="LUTrep ${xmlEsc(api.VERSION)}">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:PresetType="Look"
+   crs:Cluster=""
+   crs:UUID="${uuid}"
+   crs:SupportsAmount="True"
+   crs:SupportsColor="True"
+   crs:SupportsMonochrome="True"
+   crs:SupportsHighDynamicRange="True"
+   crs:SupportsNormalDynamicRange="True"
+   crs:SupportsSceneReferred="True"
+   crs:SupportsOutputReferred="True"
+   crs:RequiresRGBTables="False"
+   crs:CameraModelRestriction=""
+   crs:Copyright=""
+   crs:ContactInfo=""
+   crs:Version="14.3"
+   crs:ProcessVersion="11.0"
+   crs:ConvertToGrayscale="False"
+   crs:RGBTable="${id}"
+   crs:Table_${id}="${enc}"
+   crs:HasSettings="True">
+   <crs:Name>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">${name}</rdf:li>
+    </rdf:Alt>
+   </crs:Name>
+   <crs:Group>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">${group}</rdf:li>
+    </rdf:Alt>
+   </crs:Group>
+   <crs:Description>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">Made with LUTrep</rdf:li>
+    </rdf:Alt>
+   </crs:Description>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+`;
+  }
+
   /** Slider definitions shared by every LUTrep panel. */
   const SLIDERS = {
     main: [
@@ -626,6 +774,7 @@
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,
     RAW_SCALE, rawEncodeTable, rawToImage, rawAutoExposure, gradeRawRows, lutLookup,
+    toAdobeProfile, adobeTableBlock, adobe85, md5Hex,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.LUTrep = api;

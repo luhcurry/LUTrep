@@ -157,6 +157,7 @@
     }
     updateExposureSlider();
     $('photoActions').hidden = !photo;
+    $('xmpBtn').hidden = !photo || !!host;
     $('applyBtn').className = photo ? 'secondary' : 'primary';
     const av = $('aboutVideo'), ap = $('aboutPhoto');
     if (av && ap && !host) { av.hidden = photo; ap.hidden = !photo; }
@@ -369,6 +370,7 @@
   function updateButtons() {
     const ready = !!state.lut; $('applyBtn').disabled = !ready; $('exportBtn').disabled = !ready;
     $('photoBtn').disabled = !(ready && state.frameBlob);
+    $('xmpBtn').disabled = !ready;
   }
   function msg(text, kind) { const m = $('msg'); m.textContent = text; m.className = 'small ' + (kind || 'muted'); }
   function cubeText() {
@@ -384,10 +386,20 @@
 
   $('applyBtn').addEventListener('click', async () => {
     if (!state.lut) return;
-    if (!host) { download(cubeText(), 'LUTrep_' + state.refName + (state.display === 'srgb' ? '_sRGB' : '')); msg('LUT downloaded — load it on a node in your editor.', 'ok'); return; }
+    if (!host) { download(cubeText(), 'LUTrep_' + state.refName + (state.display === 'srgb' ? '_sRGB' : '')); msg(state.display === 'srgb' ? 'LUT downloaded. The step-by-step guides show how to load it in your photo editor.' : 'LUT downloaded — load it on a node in your editor.', 'ok'); return; }
     msg('Applying…');
     const r = await host.applyLut(cubeText(), state.refName);
     msg(r.ok ? `Grade applied to node 1 of “${r.clip}”.` : r.error, r.ok ? 'ok' : 'err');
+  });
+  $('xmpBtn').addEventListener('click', async () => {
+    if (!state.model) return;
+    try {
+      // Lightroom/Camera Raw apply looks to their own rendering of the photo, in sRGB: bake a display LUT (max 32 points).
+      const lut = CC.bakeLut(state.model, state.settings, 32, { inputProfile: 'rec709' });
+      const xmp = await CC.toAdobeProfile(lut, { name: 'LUTrep - ' + state.refName, group: 'LUTrep' });
+      saveBlob(new Blob([xmp], { type: 'application/rdf+xml' }), 'LUTrep_' + state.refName + '.xmp');
+      msg('Lightroom profile saved. In Lightroom Classic: Develop → Profile Browser → + → Import Profiles. It appears under “LUTrep”, with an Amount slider.', 'ok');
+    } catch (e) { msg('Could not create the Lightroom profile: ' + e.message, 'err'); }
   });
   $('exportBtn').addEventListener('click', async () => {
     if (!state.lut) return;

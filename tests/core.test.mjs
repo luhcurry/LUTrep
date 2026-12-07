@@ -210,3 +210,57 @@ test('a display LUT can be baked from a RAW-fitted model', () => {
     assert.ok(Math.abs(id.data[i] - r) < 1e-6 && Math.abs(id.data[i + 1] - g) < 1e-6 && Math.abs(id.data[i + 2] - b) < 1e-6);
   }
 });
+
+// ---------- Lightroom / Camera Raw profile (.xmp) ----------
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+const A85 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?`'|()[]{}@%$#";
+function unAdobe85(s) {
+  const out = []; let d = [];
+  const flush = (n) => { let v = 0; for (let i = d.length - 1; i >= 0; i--) v = v * 85 + d[i]; for (let k = 0; k < n; k++) { out.push(v % 256); v = Math.floor(v / 256); } };
+  for (const ch of s) { d.push(A85.indexOf(ch)); if (d.length === 5) { flush(4); d = []; } }
+  if (d.length) flush(d.length - 1);
+  return Buffer.from(out);
+}
+
+test('MD5 matches Node crypto', () => {
+  for (const n of [0, 1, 55, 56, 64, 1000, 99999]) {
+    const b = crypto.randomBytes(n);
+    assert.equal(GL.md5Hex(b), crypto.createHash('md5').update(b).digest('hex').toUpperCase());
+  }
+});
+
+test('Adobe base-85 round-trips every length', () => {
+  for (let n = 0; n < 40; n++) {
+    const b = crypto.randomBytes(n);
+    assert.deepEqual(unAdobe85(GL.adobe85(b)), b);
+  }
+});
+
+test('Lightroom profile embeds the LUT exactly', async () => {
+  const m = GL.fit(fixture('coffee'), look(fixture('astronaut')), { display: 'srgb' });
+  const lut = GL.bakeLut(m, {}, 32, { inputProfile: 'rec709' });
+  const xmp = await GL.toAdobeProfile(lut, { name: 'A & B <test>' });
+  assert.match(xmp, /crs:PresetType="Look"/);
+  assert.match(xmp, />A &amp; B &lt;test&gt;</);
+  const id = xmp.match(/crs:RGBTable="([0-9A-F]{32})"/)[1];
+  const raw = unAdobe85(xmp.match(new RegExp(`crs:Table_${id}="([^"]+)"`))[1]);
+  const block = zlib.inflateSync(raw.subarray(4));
+  assert.equal(raw.readUInt32LE(0), block.length);
+  assert.equal(crypto.createHash('md5').update(block).digest('hex').toUpperCase(), id);
+  assert.deepEqual([block.readUInt32LE(0), block.readUInt32LE(4), block.readUInt32LE(8), block.readUInt32LE(12)], [1, 1, 3, 32]);
+  const S = 32, nop = (i) => Math.floor((i * 65535 + 16) / 31);
+  let maxd = 0, o = 16;
+  for (let r = 0; r < S; r++) for (let g = 0; g < S; g++) for (let b = 0; b < S; b++) {
+    const i = ((b * S + g) * S + r) * 3, ref = [nop(r), nop(g), nop(b)];
+    for (let c = 0; c < 3; c++) { const v = (block.readUInt16LE(o) + ref[c]) & 0xffff; o += 2; maxd = Math.max(maxd, Math.abs(v / 65535 - lut.data[i + c])); }
+  }
+  assert.ok(maxd < 2 / 65535, 'max diff ' + maxd); // 16-bit quantisation of float32 LUT values
+  assert.deepEqual([block.readUInt32LE(o), block.readUInt32LE(o + 4), block.readUInt32LE(o + 8)], [0, 1, 0]); // sRGB, sRGB curve, clip
+  assert.deepEqual([block.readDoubleLE(o + 12), block.readDoubleLE(o + 20)], [0, 2]);
+  assert.equal(block.length, o + 28);
+});
+
+test('Lightroom profiles refuse tables bigger than 32 points', async () => {
+  await assert.rejects(GL.toAdobeProfile(GL.identityLut(33)), /2 to 32/);
+});
