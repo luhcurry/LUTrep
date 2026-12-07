@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.2
+
+### New
+- **Light and dark mode** for the web version and the download page. Use the switcher in the top-right corner to pick **Match system** (the default: follows your computer and switches when it does), **Light** or **Dark**. Your choice is remembered in that browser.
+- The page loads straight into the right theme, with no flash of the wrong one.
+
+### Changed
+- On phones, the header now fits on two rows instead of running off the screen.
+- The DaVinci Resolve panel stays dark to match Resolve.
+
 ## 1.2.1
 
 ### New
