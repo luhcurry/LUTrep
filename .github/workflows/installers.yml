@@ -46,9 +46,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Install Inno Setup and zip
+        run: choco install innosetup zip --no-progress -y
       - run: npm run build
-      - name: Install Inno Setup
-        run: choco install innosetup --no-progress -y
       - run: pwsh tools/build-windows-installer.ps1
       - name: Install + uninstall smoke test
         run: pwsh tools/test-windows-installer.ps1
