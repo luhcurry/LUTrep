@@ -51,7 +51,7 @@ If your footage is log, pick its profile in LUTrep and turn off your editor's ow
 
 All of this lives in [`core/lutrep-core.js`](core/lutrep-core.js), a single dependency-free file shared by every version.
 
-## Honest limitations
+## Limitations
 
 - **A single still can't fully tell the grade apart from what's in the picture.** A reference full of red cars and blue sky looks "red and blue" partly because of its content. The *Match type* slider handles this: leave it near *Different scene* when copying a film look, and move it to *Same scene* only when the reference shows the same place and light. In tests where the reference and footage show the same scene, LUTrep recovers the grade very closely. With different scenes it gives a convincing starting point, not an exact copy.
 - **Graphic or cartoon references** with a few flat colours match less well than photographic ones.
