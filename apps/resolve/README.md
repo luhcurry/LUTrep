@@ -4,7 +4,11 @@ LUTrep is a panel for DaVinci Resolve Studio. You give it a screenshot of a look
 
 ## Install
 
-You need **DaVinci Resolve Studio** (the paid version). The free version doesn't load Workflow Integration plugins. Download `LUTrep-Resolve-<version>.zip` from the latest release and unzip it.
+You need **DaVinci Resolve Studio** (the paid version). The free version doesn't load Workflow Integration plugins.
+
+**Easiest: use the LUTrep installer.** Get it from the [download page](https://luhcurry.github.io/LUTrep/download.html), tick **DaVinci Resolve Studio**, and follow the steps. See the [install guide](../../docs/install.md) for the one-time security prompt.
+
+**Manual install:** download `LUTrep-Resolve-<version>.zip` from the latest release and unzip it.
 
 **Mac:** Close Resolve. Right-click `Install (Mac).command`, choose **Open**, and enter your Mac password when asked.
 **Windows:** Close Resolve. Double-click `Install (Windows).bat` and click **Yes** on the admin prompt.
@@ -39,4 +43,4 @@ Use the free web version (linked from the main LUTrep page). It makes a .cube LU
 
 ## Uninstall
 
-Run `Uninstall (Mac).command` or `Uninstall (Windows).bat`. Your LUTs are kept.
+Mac: run **Uninstall LUTrep.pkg** from the installer disk. Windows: **Settings → Apps → LUTrep → Uninstall**. If you used the manual install, run `Uninstall (Mac).command` or `Uninstall (Windows).bat`. Your LUTs are kept either way.

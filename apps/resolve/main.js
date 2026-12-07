@@ -157,6 +157,35 @@ ipcMain.handle('file:saveCube', async (_e, cubeText, suggested) => {
   return { ok: true, file: res.filePath };
 });
 
+// ---------------------------------------------------------------- update check
+// Asks GitHub once per panel session for the latest release. Sends no data about you or your project.
+const DOWNLOAD_PAGE = 'https://luhcurry.github.io/LUTrep/download.html';
+let updateCache = null;
+const newer = (a, b) => { // is version a newer than b?
+  const x = String(a).replace(/^v/, '').split('.').map(Number), y = String(b).replace(/^v/, '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+function latestRelease() {
+  return new Promise((resolveP) => {
+    const req = require('https').get('https://api.github.com/repos/luhcurry/LUTrep/releases/latest',
+      { headers: { 'User-Agent': 'LUTrep-Resolve', Accept: 'application/vnd.github+json' }, timeout: 8000 }, (res) => {
+        let body = ''; res.on('data', (d) => { body += d; });
+        res.on('end', () => { try { resolveP(res.statusCode === 200 ? JSON.parse(body).tag_name : null); } catch (_) { resolveP(null); } });
+      });
+    req.on('timeout', () => req.destroy()); req.on('error', () => resolveP(null));
+  });
+}
+ipcMain.handle('app:checkUpdate', async () => {
+  if (!updateCache) {
+    const current = require('./package.json').version;
+    const tag = await latestRelease();
+    updateCache = { current, latest: tag ? tag.replace(/^v/, '') : null, available: !!tag && newer(tag, current) };
+  }
+  return updateCache;
+});
+ipcMain.handle('app:openDownloadPage', () => shell.openExternal(DOWNLOAD_PAGE));
+
 ipcMain.handle('file:revealLuts', async () => {
   const d = fs.existsSync(lutrepLutDir()) ? lutrepLutDir() : backupLutDir();
   fs.mkdirSync(d, { recursive: true });

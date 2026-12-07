@@ -153,4 +153,22 @@
   }
   poll(); setInterval(poll, 5000);
   updateButtons();
+
+  // ------------------------------------------------------------ update check (once per session; sends nothing about you)
+  (async () => {
+    try {
+      const r = await fetch('https://api.github.com/repos/luhcurry/LUTrep/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+      if (!r.ok) return;
+      const latest = String((await r.json()).tag_name || '').replace(/^v/, '');
+      const current = String(require('uxp').versions.plugin || '');
+      const a = latest.split('.').map(Number), b = current.split('.').map(Number);
+      let newer = false;
+      for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) { newer = (a[i] || 0) > (b[i] || 0); break; }
+      if (!latest || !current || !newer) return;
+      const bar = $('updateBar');
+      bar.textContent = 'LUTrep ' + latest + ' is available (you have ' + current + '). Click to download.';
+      bar.classList.remove('hidden');
+      bar.addEventListener('click', () => require('uxp').shell.openExternal('https://luhcurry.github.io/LUTrep/download.html', 'Download the latest LUTrep'));
+    } catch (_) { /* offline or blocked: no alert */ }
+  })();
 })();

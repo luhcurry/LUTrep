@@ -1,0 +1,27 @@
+#!/bin/bash
+# LUTrep: install the Premiere Pro panel (.ccx) for the logged-in user with Adobe's plugin installer (UPIA).
+# If UPIA is missing or fails, hand the .ccx to Creative Cloud instead (same as double-clicking it).
+CCX="/Library/Application Support/LUTrep/LUTrep-Premiere.ccx"
+UPIA="/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent"
+
+USER_NAME=$(/usr/bin/stat -f%Su /dev/console)
+USER_ID=$(/usr/bin/id -u "$USER_NAME" 2>/dev/null)
+as_user() {
+  if [ -n "$USER_ID" ] && [ "$USER_NAME" != "root" ]; then
+    /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -u "$USER_NAME" "$@"
+  else
+    "$@"
+  fi
+}
+
+installed=0
+if [ -x "$UPIA" ]; then
+  out=$(as_user "$UPIA" --install "$CCX" 2>&1)
+  echo "LUTrep: UPIA said: $out"
+  echo "$out" | /usr/bin/grep -qi "successful" && installed=1
+fi
+if [ "$installed" -eq 0 ] && [ -n "$USER_ID" ] && [ "$USER_NAME" != "root" ]; then
+  echo "LUTrep: opening the .ccx in Creative Cloud instead"
+  as_user /usr/bin/open "$CCX" || true
+fi
+exit 0

@@ -3,3 +3,7 @@
 *.command text eol=lf
 *.png binary
 *.wasm binary
+*.bmp binary
+*.ico binary
+*.sh text eol=lf
+installers/mac/scripts/** text eol=lf

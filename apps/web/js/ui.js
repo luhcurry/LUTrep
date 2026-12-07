@@ -412,6 +412,15 @@
   if (host) {
     const gh = $('ghLink'); if (gh) gh.hidden = true;
     const vl = $('verLink'); if (vl) vl.hidden = true;
+    document.querySelectorAll('.web-only').forEach((el) => { el.hidden = true; });
+    if (host.checkUpdate) host.checkUpdate().then((u) => {
+      if (!u || !u.available) return;
+      const c = $('updateChip');
+      c.textContent = 'Update available: v' + u.latest;
+      c.title = 'You have v' + u.current + '. Click to open the download page.';
+      c.hidden = false;
+      c.addEventListener('click', () => host.openDownloadPage());
+    }).catch(() => {});
     document.querySelectorAll('.about').forEach((el) => { el.hidden = true; });
     $('status').hidden = false;
     $('grabBtn').hidden = false;

@@ -1,0 +1,21 @@
+body.dl { min-height: 100vh; }
+.dl header .brand { color: var(--text); text-decoration: none; }
+.dl header .links { display: flex; gap: 6px; }
+.dl header .links .chip { max-width: none; text-decoration: none; }
+.dl-main { display: block !important; border: none !important; grid-template-columns: none !important; max-width: 720px; width: 100%; margin: 0 auto; padding: 24px 16px 48px; overflow: visible; }
+.dl a { color: var(--accent); }
+.hero { text-align: center; padding: 24px 0 16px; }
+.hero h1 { font-size: 26px; margin: 0 0 8px; }
+.hero .big { font-size: 16px; padding: 13px 28px; border-radius: 10px; margin: 14px 0 6px; text-decoration: none; color: #1a1408; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px 18px 14px; margin-top: 16px; }
+.card ol { padding-left: 20px; margin: 4px 0; }
+.card li { margin: 6px 0; }
+.card h3 { font-size: 13px; margin: 8px 0 4px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.cols p { margin: 4px 0; }
+.dl-list { list-style: none; padding: 0; margin: 4px 0; }
+.dl-list li { padding: 7px 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dl-list li:last-child { border-bottom: none; }
+@media (max-width: 600px) { .cols { grid-template-columns: 1fr; } .hero h1 { font-size: 22px; } }
+/* the download page doesn't use the app's desktop grid or tablet frame */
+body.dl { display: block !important; height: auto !important; overflow: visible !important; max-width: none !important; border: none !important; }

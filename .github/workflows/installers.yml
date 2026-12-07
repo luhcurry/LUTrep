@@ -1,0 +1,63 @@
+name: Installers
+# Builds and smoke-tests the macOS .pkg/.dmg and Windows setup .exe on every push and pull request.
+# Also called by release.yml (with `tag`) to attach them to a published release.
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm run build
+      - run: tools/build-mac-installer.sh
+      - name: Install + uninstall smoke test
+        run: tools/test-mac-installer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LUTrep-Installer-mac
+          path: dist/LUTrep-Installer-mac.dmg
+      - name: Attach to release
+        if: inputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.tag }}" dist/LUTrep-Installer-mac.dmg --clobber
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm run build
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - run: pwsh tools/build-windows-installer.ps1
+      - name: Install + uninstall smoke test
+        run: pwsh tools/test-windows-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LUTrep-Setup-Windows
+          path: dist/LUTrep-Setup-Windows.exe
+      - name: Attach to release
+        if: inputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.tag }}" dist/LUTrep-Setup-Windows.exe --clobber

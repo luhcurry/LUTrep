@@ -1,0 +1,34 @@
+#!/bin/bash
+# LUTrep: once the Installer app has closed, eject the LUTrep disk image and move the downloaded
+# installer (the .dmg, or the .pkg if it was opened directly) to the user's Trash.
+PKG="${PACKAGE_PATH:-$1}"
+PKG="${PKG%%.pkg*}.pkg"
+USER_NAME=$(/usr/bin/stat -f%Su /dev/console)
+[ -z "$USER_NAME" ] || [ "$USER_NAME" = "root" ] && exit 0
+HOME_DIR=$(/usr/bin/dscl . -read "/Users/$USER_NAME" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')
+[ -d "$HOME_DIR/.Trash" ] || exit 0
+
+case "$PKG" in
+  /Volumes/*)
+    VOL="/Volumes/$(echo "${PKG#/Volumes/}" | /usr/bin/cut -d/ -f1)"
+    DMG=$(/usr/bin/hdiutil info | /usr/bin/awk -v vol="$VOL" '
+      /^image-path/ { sub(/^image-path[ \t]*:[ \t]*/, ""); img = $0 }
+      { n = split($0, f, "\t"); if (f[n] == vol) print img }' | /usr/bin/head -1)
+    TARGET="$DMG" ;;
+  *)
+    VOL=""; TARGET="$PKG" ;;
+esac
+echo "LUTrep cleanup: volume='$VOL' file='$TARGET'"
+
+export VOL TARGET USER_NAME HOME_DIR
+/usr/bin/nohup /bin/bash -c '
+  for i in $(seq 1 600); do /usr/bin/pgrep -xq Installer || break; sleep 1; done
+  [ -n "$VOL" ] && /usr/bin/hdiutil detach "$VOL" -quiet
+  if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
+    base=$(/usr/bin/basename "$TARGET"); dest="$HOME_DIR/.Trash/$base"
+    [ -e "$dest" ] && dest="$HOME_DIR/.Trash/${base%.*} $(date +%H.%M.%S).${base##*.}"
+    /usr/bin/sudo -u "$USER_NAME" /bin/mv "$TARGET" "$dest"
+  fi
+' >/dev/null 2>&1 &
+disown
+exit 0

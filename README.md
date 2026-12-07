@@ -31,7 +31,7 @@ Give LUTrep a screenshot of a look you like and a frame of your footage. It buil
 | **Anything else**: Final Cut Pro, CapCut, After Effects, free Resolve, Vegas… | [Web version](https://luhcurry.github.io/LUTrep/) | Load a still, download a `.cube` LUT |
 | **Photos**: Lightroom, Camera Raw, Photoshop, Affinity Photo, darktable, Capture One | [Web version, Photo mode](https://luhcurry.github.io/LUTrep/#photo) | Opens camera RAW, JPEG and PNG. Gives a graded full-resolution photo (JPEG, PNG or 16-bit TIFF), an sRGB `.cube` LUT, or a Lightroom/Camera Raw profile (`.xmp`). See the [photo guide](docs/photo.md) |
 
-Downloads for the panels are on the [Releases page](../../releases/latest).
+**[Download the panels →](https://luhcurry.github.io/LUTrep/download.html)** One installer for Mac (Apple silicon and Intel) and one for Windows. Each lets you choose Resolve, Premiere or both. They aren't signed yet, so the first time you open one you'll see a security prompt; the [install guide](docs/install.md) shows the one-time steps. Manual packages are on the [Releases page](../../releases/latest).
 
 ### Loading the LUT from the web version
 
@@ -67,10 +67,11 @@ All of this lives in [`core/lutrep-core.js`](core/lutrep-core.js), a single depe
 ```
 core/            matching engine + camera log tables (shared by everything)
 apps/web/        web version (also the Resolve panel's UI)
-apps/resolve/    DaVinci Resolve Studio Workflow Integration plugin + installers
+apps/resolve/    DaVinci Resolve Studio Workflow Integration plugin + manual install scripts
 apps/premiere/   Premiere Pro UXP plugin
+installers/      Mac .pkg/.dmg and Windows Inno Setup installer sources (built in CI)
 tests/           unit tests (node --test) and small public-domain/CC0 fixtures
-tools/           build script and the camera-profile generator
+tools/           build scripts, installer build/test scripts and the camera-profile generator
 ```
 
 ## Development
