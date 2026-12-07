@@ -46,6 +46,9 @@
   function schedule(fn) { clearTimeout(timer); timer = setTimeout(fn, 40); }
 
   // ------------------------------------------------------------ images
+  // Bigger previews on wide screens, where the preview fills most of the window.
+  const previewSize = () => (window.matchMedia && window.matchMedia('(min-width: 1100px)').matches ? 1280 : 640);
+
   async function decode(blob, maxSide) {
     const bmp = await createImageBitmap(blob);
     const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
@@ -58,7 +61,7 @@
 
   async function setReference(blob, name) {
     try {
-      state.ref = await decode(blob, 640);
+      state.ref = await decode(blob, previewSize());
       state.refName = (name || 'reference').replace(/\.[^.]+$/, '');
       const t = $('refThumb'); t.src = URL.createObjectURL(blob); t.hidden = false; $('refHint').hidden = true;
       msg('');
@@ -67,7 +70,7 @@
   }
   async function setFrame(blob, label, fromFile) {
     try {
-      state.frame = await decode(blob, 640);
+      state.frame = await decode(blob, previewSize());
       state.frameBlob = fromFile ? blob : null;
       state.frameName = (label || 'photo').replace(/\.[^.]+$/, '');
       $('frameInfo').textContent = label + ' · ' + state.frame.width + '×' + state.frame.height;
@@ -102,6 +105,8 @@
     $('frameLabel').textContent = photo ? 'Load photo…' : 'Load frame image…';
     $('profileRow').hidden = photo;
     if (photo) sel.value = 'rec709';
+    const exp = ADV.find((d) => d.key === 'exposure');
+    if (exp && exp.input) exp.input.parentElement.hidden = photo; // log exposure only matters for video
     $('photoActions').hidden = !photo;
     $('applyBtn').className = photo ? 'secondary' : 'primary';
     const av = $('aboutVideo'), ap = $('aboutPhoto');
@@ -266,6 +271,7 @@
   // ------------------------------------------------------------ Resolve
   if (host) {
     const gh = $('ghLink'); if (gh) gh.hidden = true;
+    const vl = $('verLink'); if (vl) vl.hidden = true;
     document.querySelectorAll('.about').forEach((el) => { el.hidden = true; });
     $('status').hidden = false;
     $('grabBtn').hidden = false;
@@ -289,6 +295,8 @@
     $('applyBtn').textContent = 'Download LUT';
     $('exportBtn').hidden = true;
   }
+  const ver = $('verLink'); if (ver && CC.VERSION) ver.textContent = 'v' + CC.VERSION + ' · What\'s new';
+
   // start in the mode from the link (#photo) or the last one used
   if (!host) {
     let start = 'rec709';

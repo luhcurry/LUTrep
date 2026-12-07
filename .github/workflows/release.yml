@@ -1,6 +1,7 @@
 name: Release
 # Runs when a release is published on GitHub (Releases → Draft a new release → tag e.g. v1.0.1 → Publish).
-# Builds the Resolve and Premiere packages and attaches them to that release.
+# Builds the Resolve and Premiere packages, attaches them to that release, and adds the matching
+# CHANGELOG.md section as release notes (only if the release description was left empty).
 on:
   release:
     types: [published]
@@ -33,3 +34,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" dist/*.zip dist/*.ccx --clobber
+      - name: Add release notes from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${TAG#v}"
+          awk -v v="$v" '/^## /{p=($2==v)} p && !/^## /' CHANGELOG.md > notes.md
+          body=$(gh release view "$TAG" --json body -q .body)
+          if [ -s notes.md ] && [ -z "$(echo "$body" | tr -d '[:space:]')" ]; then
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            echo "Release already has a description (or no CHANGELOG section); leaving it as is."
+          fi

@@ -12,7 +12,10 @@
 <body>
 <header>
   <div class="brand"><span class="logo"></span> LUTrep</div>
-  <a id="ghLink" class="chip" href="__REPO_URL__" target="_blank" rel="noopener">GitHub ↗</a>
+  <div class="links">
+    <a id="verLink" class="chip" href="__REPO_URL__/blob/main/CHANGELOG.md" target="_blank" rel="noopener">What's new</a>
+    <a id="ghLink" class="chip" href="__REPO_URL__" target="_blank" rel="noopener">GitHub ↗</a>
+  </div>
   <div id="status" class="chip" hidden>Browser mode</div>
 </header>
 
@@ -55,6 +58,9 @@
     </div>
   </section>
 
+</main>
+
+<aside class="side">
   <section class="step">
     <h2><span class="n">3</span> Tweak the look <button id="resetBtn" class="link">Reset</button></h2>
     <div id="sliders"></div>
@@ -66,7 +72,8 @@
 
 <p class="small muted about" id="aboutVideo">Everything runs in your browser — your images never leave your device. Load the downloaded LUT in Premiere (Lumetri → Creative → Look), Final Cut (Custom LUT effect), CapCut (Adjust → LUT), Resolve or After Effects.</p>
 <p class="small muted about" id="aboutPhoto" hidden>Everything runs in your browser — your photos never leave your device. Download the graded photo at full resolution, or load the LUT in Photoshop (Color Lookup), Affinity Photo (LUT adjustment) or darktable (lut 3D module). <a id="photoGuide" href="__REPO_URL__/blob/main/docs/photo.md" target="_blank" rel="noopener">Step-by-step guides ↗</a></p>
-</main>
+</aside>
+
 <footer>
   <div id="photoActions" class="photo-actions" hidden>
     <button id="photoBtn" class="primary" disabled>Download graded photo</button>
