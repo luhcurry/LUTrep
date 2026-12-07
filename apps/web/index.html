@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LUTrep — copy any colour grade into a LUT</title>
 <meta name="description" content="Free, open-source tool that copies the colour grade of any reference image onto your footage or photos. Exports .cube LUTs for Premiere, Resolve, Final Cut, CapCut, Photoshop, Affinity and darktable, or a graded full-resolution photo. Runs entirely in your browser.">
@@ -40,7 +40,7 @@
     <div class="row buttons">
       <button id="grabBtn" class="secondary" hidden>Grab current frame</button>
       <label class="button secondary" for="frameFile" id="frameLabel">Load frame image…</label>
-      <input id="frameFile" type="file" accept="image/*" hidden>
+      <input id="frameFile" type="file" accept="image/*,.3fr,.ari,.arw,.cr2,.cr3,.crw,.dcr,.dng,.erf,.fff,.iiq,.kdc,.mef,.mos,.mrw,.nef,.nrw,.orf,.pef,.raf,.raw,.rw2,.rwl,.sr2,.srf,.srw,.x3f" hidden>
     </div>
     <p id="frameInfo" class="muted small">No frame yet.</p>
   </section>
@@ -71,7 +71,7 @@
   </section>
 
 <p class="small muted about" id="aboutVideo">Everything runs in your browser — your images never leave your device. Load the downloaded LUT in Premiere (Lumetri → Creative → Look), Final Cut (Custom LUT effect), CapCut (Adjust → LUT), Resolve or After Effects.</p>
-<p class="small muted about" id="aboutPhoto" hidden>Everything runs in your browser — your photos never leave your device. Download the graded photo at full resolution, or load the LUT in Photoshop (Color Lookup), Affinity Photo (LUT adjustment) or darktable (lut 3D module). <a id="photoGuide" href="__REPO_URL__/blob/main/docs/photo.md" target="_blank" rel="noopener">Step-by-step guides ↗</a></p>
+<p class="small muted about" id="aboutPhoto" hidden>Everything runs in your browser — your photos never leave your device. Open JPEG, PNG or camera RAW files (CR2, CR3, NEF, ARW, DNG, RAF and more). Download the graded photo at full resolution, or load the LUT in Photoshop (Color Lookup), Affinity Photo (LUT adjustment) or darktable (lut 3D module). <a id="photoGuide" href="__REPO_URL__/blob/main/docs/photo.md" target="_blank" rel="noopener">Step-by-step guides ↗</a></p>
 </aside>
 
 <footer>
@@ -80,6 +80,7 @@
     <select id="photoFormat" aria-label="Photo format">
       <option value="image/jpeg">JPEG</option>
       <option value="image/png">PNG</option>
+      <option value="image/tiff" id="tiffOption" hidden disabled>TIFF (16-bit)</option>
     </select>
   </div>
   <button id="applyBtn" class="primary" disabled>Create grade</button>
@@ -90,5 +91,6 @@
 <script src="js/profiles.js"></script>
 <script src="js/lutrep-core.js"></script>
 <script src="js/ui.js"></script>
+<script type="module" src="js/raw.js"></script>
 </body>
 </html>

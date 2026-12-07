@@ -63,7 +63,7 @@
 
   function listProfiles() {
     const out = [{ key: 'rec709', label: 'Rec.709 / phone / no log' }];
-    for (const k of Object.keys(PROFILES)) out.push({ key: k, label: PROFILES[k].label });
+    for (const k of Object.keys(PROFILES)) if (!PROFILES[k].hidden) out.push({ key: k, label: PROFILES[k].label });
     return out;
   }
 
@@ -100,7 +100,7 @@
   function pixelGetter(img) {
     const ch = img.channels || 4;
     const isFloat = img.data instanceof Float32Array || img.data instanceof Float64Array;
-    const s = isFloat ? 1 : 1 / 255;
+    const s = isFloat ? 1 : img.data instanceof Uint16Array ? 1 / 65535 : 1 / 255;
     return (x, y, o) => {
       const i = (y * img.width + x) * ch;
       o[0] = img.data[i] * s; o[1] = img.data[i + 1] * s; o[2] = img.data[i + 2] * s;
@@ -398,9 +398,14 @@
 
   // ---------- LUT ----------
   /** Bakes camera conversion + grade into a 3D LUT (Float32Array, r fastest). */
-  function bakeLut(model, settings, size) {
+  /**
+   * @param opts.inputProfile  bake for a different input than the footage, e.g. 'rec709' to get a display-referred
+   *                           LUT (for photo editors) from a model fitted on log or RAW footage.
+   */
+  function bakeLut(model, settings, size, opts) {
     size = size || 33;
-    const convert = makeConverter(model.profile, model.exposure, model.display);
+    const inProfile = (opts && opts.inputProfile) || model.profile;
+    const convert = makeConverter(inProfile, inProfile === model.profile ? model.exposure : 0, model.display);
     const grade = buildGrade(model, settings);
     const lut = new Float32Array(size * size * size * 3);
     const d = [0, 0, 0], o = [0, 0, 0];
@@ -494,6 +499,14 @@
       return applyLutToRGBA(lut, out);
     }
     const out = new Uint8ClampedArray(img.width * img.height * 4);
+    if (isFloat && (img.channels || 4) === 3) { // fast path: float RGB (RAW previews)
+      const d = img.data, o3 = [0, 0, 0];
+      for (let p = 0, n = img.width * img.height; p < n; p++) {
+        lutLookup(lut, d[p * 3], d[p * 3 + 1], d[p * 3 + 2], o3, 0);
+        out[p * 4] = o3[0] * 255 + 0.5; out[p * 4 + 1] = o3[1] * 255 + 0.5; out[p * 4 + 2] = o3[2] * 255 + 0.5; out[p * 4 + 3] = 255;
+      }
+      return out;
+    }
     const get = pixelGetter(img), px = [0, 0, 0], o = [0, 0, 0];
     for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
       get(x, y, px); sampleLut(lut, px[0], px[1], px[2], o);
@@ -501,6 +514,84 @@
       out[i] = o[0] * 255 + 0.5; out[i + 1] = o[1] * 255 + 0.5; out[i + 2] = o[2] * 255 + 0.5; out[i + 3] = 255;
     }
     return out;
+  }
+
+  // ---------- camera RAW (decoded by LibRaw to linear, Rec.709/sRGB primaries, 16-bit) ----------
+  // RAW pixels are stored in LUTrep's hidden 'raw' profile: DaVinci Intermediate of (linear × RAW_SCALE),
+  // which spreads 10+ stops evenly across the LUT instead of crowding the shadows.
+  const RAW_SCALE = 16; // must match tools/gen_profiles.py
+  function encodeDI(x) {
+    return x <= 0.00262409 ? x * 10.44426855 : (Math.log2(x + 0.0075) + 7) * 0.07329248;
+  }
+  /** 65536-entry table: 16-bit linear RAW value → encoded 0..1 input for the 'raw' profile. */
+  function rawEncodeTable() {
+    const t = new Float32Array(65536);
+    for (let i = 0; i < 65536; i++) t[i] = Math.min(1, encodeDI((i / 65535) * RAW_SCALE));
+    return t;
+  }
+
+  /**
+   * Downscales a linear 16-bit RGB RAW image (averaging in linear light) and encodes it for the 'raw' profile.
+   * @param raw {width, height, data: Uint16Array RGB}
+   * @returns Float32 RGB image {width, height, data, channels: 3}
+   */
+  function rawToImage(raw, maxSide, table) {
+    table = table || rawEncodeTable();
+    const s = Math.min(1, maxSide / Math.max(raw.width, raw.height));
+    const W = Math.max(1, Math.round(raw.width * s)), H = Math.max(1, Math.round(raw.height * s));
+    const out = new Float32Array(W * H * 3), d = raw.data, RW = raw.width;
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.floor(y / s), y1 = Math.min(raw.height, Math.max(y0 + 1, Math.floor((y + 1) / s)));
+      for (let x = 0; x < W; x++) {
+        const x0 = Math.floor(x / s), x1 = Math.min(RW, Math.max(x0 + 1, Math.floor((x + 1) / s)));
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) {
+          const i = (yy * RW + xx) * 3; r += d[i]; g += d[i + 1]; b += d[i + 2]; n++;
+        }
+        const o = (y * W + x) * 3;
+        out[o] = table[Math.round(r / n)]; out[o + 1] = table[Math.round(g / n)]; out[o + 2] = table[Math.round(b / n)];
+      }
+    }
+    return { width: W, height: H, data: out, channels: 3 };
+  }
+
+  /** Suggested exposure (stops) so the RAW's median brightness lands at a typical photo mid-tone. */
+  function rawAutoExposure(raw) {
+    const d = raw.data, n = d.length / 3, step = Math.max(1, Math.floor(n / 200000)), ys = [];
+    for (let p = 0; p < n; p += step) { const i = p * 3; ys.push((0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 65535); }
+    ys.sort((a, b) => a - b);
+    const med = Math.max(ys[Math.floor(ys.length / 2)], 1e-5);
+    return clamp(Math.round(Math.log2(0.16 / med) * 10) / 10, -2, 5);
+  }
+
+  /** Fast trilinear lookup for float RGB (0..1) input. out = 3 floats. */
+  function lutLookup(lut, r, g, b, out, o) {
+    const S = lut.size, n = S - 1, d = lut.data, S2 = S * S;
+    const x = (r <= 0 ? 0 : r >= 1 ? 1 : r) * n, y = (g <= 0 ? 0 : g >= 1 ? 1 : g) * n, z = (b <= 0 ? 0 : b >= 1 ? 1 : b) * n;
+    const x0 = x >= n ? n - 1 : x | 0, y0 = y >= n ? n - 1 : y | 0, z0 = z >= n ? n - 1 : z | 0;
+    const fx = x - x0, fy = y - y0, fz = z - z0;
+    const i000 = (z0 * S2 + y0 * S + x0) * 3, i100 = i000 + 3, i010 = i000 + S * 3, i110 = i010 + 3;
+    const i001 = i000 + S2 * 3, i101 = i001 + 3, i011 = i001 + S * 3, i111 = i011 + 3;
+    for (let c = 0; c < 3; c++) {
+      const c00 = d[i000 + c] + (d[i100 + c] - d[i000 + c]) * fx, c10 = d[i010 + c] + (d[i110 + c] - d[i010 + c]) * fx;
+      const c01 = d[i001 + c] + (d[i101 + c] - d[i001 + c]) * fx, c11 = d[i011 + c] + (d[i111 + c] - d[i011 + c]) * fx;
+      const c0 = c00 + (c10 - c00) * fy, c1 = c01 + (c11 - c01) * fy;
+      out[o + c] = c0 + (c1 - c0) * fz;
+    }
+  }
+
+  /**
+   * Grades rows [y0, y1) of a full-resolution linear 16-bit RAW image through a LUT baked for the 'raw' profile.
+   * Writes 8-bit RGBA (out8, length (y1-y0)*width*4) and/or 16-bit RGB (out16, full image size).
+   */
+  function gradeRawRows(lut, raw, table, y0, y1, out8, out16) {
+    const W = raw.width, d = raw.data, o = [0, 0, 0];
+    for (let y = y0; y < y1; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 3;
+      lutLookup(lut, table[d[i]], table[d[i + 1]], table[d[i + 2]], o, 0);
+      if (out8) { const q = ((y - y0) * W + x) * 4; out8[q] = o[0] * 255 + 0.5; out8[q + 1] = o[1] * 255 + 0.5; out8[q + 2] = o[2] * 255 + 0.5; out8[q + 3] = 255; }
+      if (out16) { out16[i] = o[0] * 65535 + 0.5; out16[i + 1] = o[1] * 65535 + 0.5; out16[i + 2] = o[2] * 65535 + 0.5; }
+    }
   }
 
   /** Slider definitions shared by every LUTrep panel. */
@@ -519,7 +610,7 @@
     advanced: [
       { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01, unit: 'mult' },
       { key: 'skin', label: 'Skin protection', min: 0, max: 1, step: 0.01, unit: 'pct' },
-      { key: 'exposure', label: 'Exposure (log footage)', min: -3, max: 3, step: 0.1, unit: 'stops', refit: true },
+      { key: 'exposure', label: 'Exposure (log footage)', min: -3, max: 5, step: 0.1, unit: 'stops', refit: true },
     ],
   };
   function formatSlider(def, v) {
@@ -534,6 +625,7 @@
     listProfiles, makeConverter, fit, buildGrade, bakeLut, bakeConversionLut, toCube, identityLut,
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,
+    RAW_SCALE, rawEncodeTable, rawToImage, rawAutoExposure, gradeRawRows, lutLookup,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.LUTrep = api;

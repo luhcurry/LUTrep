@@ -54,7 +54,8 @@ copy(P('apps', 'web', 'index.html'), join(plugin, 'index.html'));
 copy(P('apps', 'web', 'css'), join(plugin, 'css'));
 copy(P('apps', 'web', 'js'), join(plugin, 'js'));
 copyCore(join(plugin, 'js'));
-replaceIn(join(plugin, 'index.html'), { __REPO_URL__: repoUrl });
+replaceIn(join(plugin, 'index.html'), { __REPO_URL__: repoUrl, '\n<script type="module" src="js/raw.js"></script>': '' }); // RAW decoding is web-only
+rmSync(join(plugin, 'js', 'raw.js'), { force: true });
 replaceIn(join(plugin, 'manifest.xml'), { '<Version>1.0.0</Version>': `<Version>${version}</Version>` });
 replaceIn(join(plugin, 'package.json'), { '"version": "1.0.0"': `"version": "${version}"` });
 const inst = P('apps', 'resolve', 'installers');

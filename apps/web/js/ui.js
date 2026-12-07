@@ -13,7 +13,9 @@
     ref: null, refName: 'reference', frame: null, model: null, lut: null,
     before: null, after: null, view: 'split', split: 0.5,
     display: 'rec709', frameBlob: null, frameName: 'photo',
+    raw: null, // {camera, width, height, autoEv} when the photo is a camera RAW file
   };
+  const inputProfile = () => (state.raw ? 'raw' : sel.value);
 
   // ------------------------------------------------------------ setup
   const sel = $('profile');
@@ -37,10 +39,22 @@
   MAIN.forEach((d) => makeSlider(d, $('sliders')));
   ADV.forEach((d) => makeSlider(d, $('advSliders')));
   $('resetBtn').addEventListener('click', () => {
-    Object.assign(state.settings, CC.DEFAULTS, { exposure: 0 });
+    Object.assign(state.settings, CC.DEFAULTS, { exposure: state.raw ? state.raw.autoEv : 0 });
     [...MAIN, ...ADV].forEach((d) => { d.input.value = state.settings[d.key]; d.show(); });
     refit();
   });
+  function setSlider(key, value) {
+    const d = [...MAIN, ...ADV].find((x) => x.key === key);
+    state.settings[key] = value;
+    if (d && d.input) { d.input.value = value; d.show(); }
+  }
+  function updateExposureSlider() {
+    const d = ADV.find((x) => x.key === 'exposure');
+    if (!d || !d.input) return;
+    const wrap = d.input.parentElement;
+    wrap.hidden = state.display === 'srgb' && !state.raw; // exposure only applies to log video and RAW photos
+    wrap.querySelector('label').textContent = state.raw ? 'Exposure (RAW)' : d.label;
+  }
 
   let timer = null;
   function schedule(fn) { clearTimeout(timer); timer = setTimeout(fn, 40); }
@@ -69,13 +83,43 @@
     } catch (e) { msg('Could not read that image: ' + e.message, 'err'); }
   }
   async function setFrame(blob, label, fromFile) {
+    if (fromFile && window.LUTrepRaw && window.LUTrepRaw.isRawName(label)) return setRawFrame(blob, label);
+    if (fromFile && !window.LUTrepRaw && /\.(arw|cr2|cr3|nef|dng|raf|orf|rw2|pef|srw)$/i.test(label || '')) {
+      msg('RAW support is still loading. Try again in a moment.', 'err'); return;
+    }
     try {
       state.frame = await decode(blob, previewSize());
+      if (state.raw) { state.raw = null; setSlider('exposure', 0); updateExposureSlider(); updateFormats(); }
       state.frameBlob = fromFile ? blob : null;
       state.frameName = (label || 'photo').replace(/\.[^.]+$/, '');
       $('frameInfo').textContent = label + ' · ' + state.frame.width + '×' + state.frame.height;
       refit();
     } catch (e) { msg('Could not read the frame: ' + e.message, 'err'); }
+  }
+
+  async function setRawFrame(file, label) {
+    if (state.display !== 'srgb') setMode('srgb');
+    msg('Opening RAW file…'); await nextFrame();
+    try {
+      const raw = await window.LUTrepRaw.decode(file, { half: true });
+      const autoEv = CC.rawAutoExposure(raw);
+      state.frame = CC.rawToImage(raw, previewSize());
+      state.raw = { camera: raw.camera, width: raw.fullWidth, height: raw.fullHeight, autoEv };
+      state.frameBlob = file;
+      state.frameName = (label || 'photo').replace(/\.[^.]+$/, '');
+      setSlider('exposure', autoEv); updateExposureSlider(); updateFormats();
+      $('frameInfo').textContent = `${label} · RAW${raw.camera ? ' · ' + raw.camera : ''} · ${state.raw.width}×${state.raw.height}`;
+      msg(`RAW opened. Exposure set to ${autoEv > 0 ? '+' : ''}${autoEv.toFixed(1)} stops automatically (Advanced → Exposure).`, 'ok');
+      refit();
+    } catch (e) {
+      msg('Could not open that RAW file: ' + (e && e.message ? e.message : e) + '. Try exporting a JPEG from your editor instead.', 'err');
+    }
+  }
+  function updateFormats() {
+    const opt = $('tiffOption'), fmt = $('photoFormat');
+    if (!opt || !fmt) return;
+    opt.hidden = opt.disabled = !state.raw;
+    if (!state.raw && fmt.value === 'image/tiff') fmt.value = 'image/jpeg';
   }
 
   // reference: click / drop / paste
@@ -105,13 +149,18 @@
     $('frameLabel').textContent = photo ? 'Load photo…' : 'Load frame image…';
     $('profileRow').hidden = photo;
     if (photo) sel.value = 'rec709';
-    const exp = ADV.find((d) => d.key === 'exposure');
-    if (exp && exp.input) exp.input.parentElement.hidden = photo; // log exposure only matters for video
+    if (!photo && state.raw) { // RAW files are photos: leave them behind when switching to Video
+      state.raw = null; state.frame = null; state.frameBlob = null; state.model = null; state.lut = null; state.after = null;
+      setSlider('exposure', 0); updateFormats(); draw();
+      $('frameInfo').textContent = 'No frame yet.';
+      msg('RAW files open in Photo mode. Load a video frame to continue.', 'muted');
+    }
+    updateExposureSlider();
     $('photoActions').hidden = !photo;
     $('applyBtn').className = photo ? 'secondary' : 'primary';
     const av = $('aboutVideo'), ap = $('aboutPhoto');
     if (av && ap && !host) { av.hidden = photo; ap.hidden = !photo; }
-    if (!state.frame) $('frameInfo').textContent = photo ? 'No photo yet. JPEG, PNG, TIFF* or HEIC* exported from your editor (*if your browser can open it).' : 'No frame yet.';
+    if (!state.frame) $('frameInfo').textContent = photo ? 'No photo yet. JPEG, PNG or camera RAW (CR2, CR3, NEF, ARW, DNG, RAF…).' : 'No frame yet.';
     try { localStorage.setItem('lutrep.mode', state.display); } catch (_) {}
     refit();
   }
@@ -147,10 +196,85 @@
     }
     return { canvas: out, scaled: scale < 1, W, H };
   }
+  function saveBlob(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  /** Baseline uncompressed 16-bit RGB TIFF (sRGB). */
+  function encodeTiff16(W, H, rgb16) {
+    const tags = [[256, 4, 1, W], [257, 4, 1, H], [258, 3, 3, 0], [259, 3, 1, 1], [262, 3, 1, 2], [273, 4, 1, 0],
+      [274, 3, 1, 1], [277, 3, 1, 3], [278, 4, 1, H], [279, 4, 1, W * H * 6], [282, 5, 1, 0], [283, 5, 1, 0], [284, 3, 1, 1], [296, 3, 1, 2], [305, 2, 0, 0]];
+    const software = 'LUTrep\0';
+    const ifdSize = 2 + tags.length * 12 + 4, extra = 6 + 8 + 8 + software.length;
+    const headerSize = 8 + ifdSize + extra + ((8 + ifdSize + extra) % 2);
+    const buf = new ArrayBuffer(headerSize), v = new DataView(buf);
+    v.setUint16(0, 0x4949); v.setUint16(2, 42, true); v.setUint32(4, 8, true);
+    let p = 8 + ifdSize; const bpsOff = p; p += 6; const xresOff = p; p += 8; const yresOff = p; p += 8; const swOff = p;
+    v.setUint16(8, tags.length, true);
+    tags.forEach(([tag, type, count, val], i) => {
+      const o = 10 + i * 12; v.setUint16(o, tag, true); v.setUint16(o + 2, type, true);
+      if (tag === 258) val = bpsOff; if (tag === 273) val = headerSize; if (tag === 282) val = xresOff; if (tag === 283) val = yresOff;
+      if (tag === 305) { count = software.length; val = swOff; }
+      v.setUint32(o + 4, count, true);
+      if (type === 3 && count === 1) v.setUint16(o + 8, val, true); else v.setUint32(o + 8, val, true);
+    });
+    v.setUint32(10 + tags.length * 12, 0, true);
+    for (let i = 0; i < 3; i++) v.setUint16(bpsOff + i * 2, 16, true);
+    v.setUint32(xresOff, 300, true); v.setUint32(xresOff + 4, 1, true); v.setUint32(yresOff, 300, true); v.setUint32(yresOff + 4, 1, true);
+    for (let i = 0; i < software.length; i++) v.setUint8(swOff + i, software.charCodeAt(i));
+    return new Blob([buf, rgb16], { type: 'image/tiff' }); // little-endian Uint16 matches the 'II' header on all browsers' platforms
+  }
+  async function exportRaw(type) {
+    msg('Decoding the full-resolution RAW… (this can take a few seconds)'); await nextFrame();
+    let raw = await window.LUTrepRaw.decode(state.frameBlob, { half: false });
+    const table = CC.rawEncodeTable(), lut = state.lut;
+    const W = raw.width, H = raw.height, STEP = 128;
+    if (type === 'image/tiff') {
+      const out16 = new Uint16Array(W * H * 3);
+      for (let y = 0; y < H; y += STEP) {
+        CC.gradeRawRows(lut, raw, table, y, Math.min(H, y + STEP), null, out16);
+        msg(`Grading full-resolution photo… ${Math.round((100 * Math.min(H, y + STEP)) / H)}%`); await nextFrame();
+      }
+      raw = null;
+      msg('Saving TIFF…'); await nextFrame();
+      return { blob: encodeTiff16(W, H, out16), W, H, scaled: false };
+    }
+    const tryRender = async (r) => {
+      const c = document.createElement('canvas'); c.width = r.width; c.height = r.height;
+      const g = c.getContext('2d'); if (!g) return null;
+      for (let y = 0; y < r.height; y += STEP) {
+        const h = Math.min(STEP, r.height - y), id = g.createImageData(r.width, h);
+        CC.gradeRawRows(lut, r, table, y, y + h, id.data, null);
+        g.putImageData(id, 0, y);
+        msg(`Grading full-resolution photo… ${Math.round((100 * (y + h)) / r.height)}%`); await nextFrame();
+      }
+      msg('Saving…'); await nextFrame();
+      const blob = await new Promise((res) => c.toBlob(res, type, 0.95));
+      c.width = c.height = 0;
+      return blob;
+    };
+    let blob = await tryRender(raw), scaled = false, outW = W, outH = H;
+    if (!blob) { // too big for this browser's canvas: use the half-size decode instead
+      raw = await window.LUTrepRaw.decode(state.frameBlob, { half: true });
+      blob = await tryRender(raw); scaled = true; outW = raw.width; outH = raw.height;
+    }
+    if (!blob) throw new Error('your browser could not create an image this large');
+    return { blob, W: outW, H: outH, scaled };
+  }
   async function exportPhoto() {
     if (!state.lut || !state.frameBlob) return;
     const btn = $('photoBtn'); btn.disabled = true;
     try {
+      if (state.raw) {
+        const type = $('photoFormat').value, ext = { 'image/png': 'png', 'image/tiff': 'tif' }[type] || 'jpg';
+        const r = await exportRaw(type);
+        const name = `${state.frameName}_LUTrep.${ext}`;
+        saveBlob(r.blob, name);
+        msg(`Saved ${name} (${r.W}×${r.H}${r.scaled ? ', reduced to fit your browser' : ''}).`, 'ok');
+        return;
+      }
       msg('Reading full-resolution photo…'); await nextFrame();
       const bmp = await createImageBitmap(state.frameBlob);
       const type = $('photoFormat').value, ext = type === 'image/png' ? 'png' : 'jpg';
@@ -181,14 +305,14 @@
   function refit() {
     if (!state.ref || !state.frame) { updateButtons(); return; }
     try {
-      state.model = CC.fit(state.frame, state.ref, { profile: sel.value, exposure: state.settings.exposure, display: state.display });
+      state.model = CC.fit(state.frame, state.ref, { profile: inputProfile(), exposure: state.settings.exposure, display: state.display });
       rebuild();
     } catch (e) { msg('Match failed: ' + e.message, 'err'); }
   }
   function rebuild() {
     if (!state.model) return;
     state.lut = CC.bakeLut(state.model, state.settings, 33);
-    const conv = CC.bakeConversionLut(sel.value, state.settings.exposure, 33, state.display);
+    const conv = CC.bakeConversionLut(inputProfile(), state.settings.exposure, 33, state.display);
     state.before = CC.applyLutToImage(conv, state.frame);
     state.after = CC.applyLutToImage(state.lut, state.frame);
     draw(); updateButtons();
@@ -247,7 +371,11 @@
     $('photoBtn').disabled = !(ready && state.frameBlob);
   }
   function msg(text, kind) { const m = $('msg'); m.textContent = text; m.className = 'small ' + (kind || 'muted'); }
-  function cubeText() { return CC.toCube(state.lut, 'LUTrep - ' + state.refName + (state.display === 'srgb' ? ' (sRGB)' : '')); }
+  function cubeText() {
+    // For RAW photos, export a LUT for ordinary sRGB images (what photo editors apply LUTs to), not LUTrep's internal RAW encoding.
+    const lut = state.raw ? CC.bakeLut(state.model, state.settings, 33, { inputProfile: 'rec709' }) : state.lut;
+    return CC.toCube(lut, 'LUTrep - ' + state.refName + (state.display === 'srgb' ? ' (sRGB)' : ''));
+  }
   function download(text, name) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));

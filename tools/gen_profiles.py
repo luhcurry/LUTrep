@@ -25,17 +25,24 @@ P = [
  ('bmdgen5','Blackmagic Film Gen 5 / BMD Wide Gamut','BMDGen5','Blackmagic Wide Gamut'),
  ('red','RED Log3G10 / REDWideGamutRGB','Log3G10','REDWideGamutRGB'),
  ('dwg','DaVinci Intermediate / DaVinci Wide Gamut','DaVinciIntermediate','DaVinci Wide Gamut'),
+ # Internal: camera RAW decoded by LibRaw to linear Rec.709/sRGB primaries, stored as DaVinci Intermediate of (linear * RAW_SCALE)
+ ('raw','Camera RAW','DaVinciIntermediate','ITU-R BT.709'),
 ]
+RAW_SCALE = 16  # must match RAW_SCALE in core/lutrep-core.js
 out = {}
 for key,label,logname,gamut in P:
     t = dec(logname)
+    if key == 'raw': t = t / RAW_SCALE
     assert np.all(np.isfinite(t)), key
     cs = colour.RGB_COLOURSPACES[gamut]
     M = colour.matrix_RGB_to_RGB(cs, REC709, chromatic_adaptation_transform='CAT02')
     g18 = float(colour.log_encoding(0.18, function=logname)) if logname not in ('BMDGen5','DaVinciIntermediate') else float(
         colour.models.oetf_BlackmagicFilmGeneration5(0.18) if logname=='BMDGen5' else colour.models.oetf_DaVinciIntermediate(0.18))
+    if key == 'raw':
+        g18 = float(colour.models.oetf_DaVinciIntermediate(0.18 * RAW_SCALE))
     out[key] = dict(label=label, grey=round(g18,5), m=[round(float(x),7) for x in M.flatten()],
                     t=[float(f'{x:.6g}') for x in t])
+    if key == 'raw': out[key]['hidden'] = True
     print(f'{key:12s} grey18={g18:.4f}  lin@1.0={t[-1]:.2f}')
 js = '/* Camera log decode tables (1024 pts, code value 0..1 -> scene linear) and gamut->Rec.709 matrices.\n   Generated from colour-science ' + colour.__version__ + '. */\n'
 js += '(function(root){const P=' + json.dumps(out, separators=(',',':')) + ';\n'

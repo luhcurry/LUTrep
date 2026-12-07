@@ -60,7 +60,8 @@ test('every camera profile decodes its own 18% grey code value back to 0.18', ()
 test('profile list includes Rec.709 and all log profiles', () => {
   const keys = GL.listProfiles().map((p) => p.key);
   assert.equal(keys[0], 'rec709');
-  assert.equal(keys.length, Object.keys(PROFILES).length + 1);
+  assert.equal(keys.length, Object.keys(PROFILES).filter((k) => !PROFILES[k].hidden).length + 1);
+  assert.ok(!keys.includes('raw'), 'the internal RAW profile is not offered in the camera list');
 });
 
 test('log conversion puts 18% grey at a sensible display level', () => {
@@ -162,4 +163,50 @@ test('fast RGBA LUT path matches the reference trilinear lookup', () => {
     assert.equal(fast[i + 3], img.data[i + 3]);
   }
   assert.ok(maxd <= 1, 'max diff ' + maxd);
+});
+
+// ---------- camera RAW ----------
+function fakeRaw(name, stopsUnder) { // a fixture as a linear 16-bit RAW, underexposed by `stopsUnder`
+  const img = fixture(name), T = GL.transfer('srgb'), k = Math.pow(2, -stopsUnder);
+  const d = new Uint16Array(img.width * img.height * 3);
+  for (let p = 0; p < img.width * img.height; p++) for (let c = 0; c < 3; c++) d[p * 3 + c] = Math.round(T.toLin(img.data[p * 4 + c] / 255) * k * 65535);
+  return { width: img.width, height: img.height, data: d };
+}
+
+test('RAW encoding round-trips through the raw profile', () => {
+  const t = GL.rawEncodeTable(), p = PROFILES.raw, n = p.t.length - 1;
+  for (let i = 1; i < 65536; i++) assert.ok(t[i] >= t[i - 1]);
+  for (const v of [100, 1000, 6000, 20000, 65535]) {
+    const x = t[v] * n, i = Math.floor(x), lin = p.t[i] + (p.t[i + 1] - p.t[i]) * (x - i);
+    assert.ok(Math.abs(lin - v / 65535) / (v / 65535) < 0.01, `${v}: ${lin}`);
+  }
+});
+
+test('RAW auto exposure brightens an underexposed shot', () => {
+  const ev = GL.rawAutoExposure(fakeRaw('coffee', 3));
+  assert.ok(ev > 1.5 && ev <= 5, String(ev));
+});
+
+test('RAW full-resolution grading matches the preview path', () => {
+  const raw = fakeRaw('chelsea', 2), table = GL.rawEncodeTable();
+  const frame = GL.rawToImage(raw, 1e9, table);
+  const m = GL.fit(frame, look(fixture('coffee')), { profile: 'raw', exposure: GL.rawAutoExposure(raw), display: 'srgb' });
+  const lut = GL.bakeLut(m, {}, 33);
+  const prev = GL.applyLutToImage(lut, frame);
+  const rows = new Uint8ClampedArray(raw.width * raw.height * 4), r16 = new Uint16Array(raw.width * raw.height * 3);
+  GL.gradeRawRows(lut, raw, table, 0, raw.height, rows, r16);
+  let maxd = 0; for (let i = 0; i < rows.length; i++) maxd = Math.max(maxd, Math.abs(rows[i] - prev[i]));
+  assert.ok(maxd <= 1, 'max diff ' + maxd);
+  assert.ok(Math.abs(r16[300] / 257 - rows[400]) <= 1);
+});
+
+test('a display LUT can be baked from a RAW-fitted model', () => {
+  const raw = fakeRaw('astronaut', 1), frame = GL.rawToImage(raw, 640);
+  const m = GL.fit(frame, look(fixture('coffee')), { profile: 'raw', exposure: 1, display: 'srgb' });
+  const id = GL.bakeLut(m, { strength: 0 }, 17, { inputProfile: 'rec709' });
+  // strength 0 + display input => identity LUT
+  for (let i = 0; i < id.data.length; i += 3) {
+    const k = i / 3, r = (k % 17) / 16, g = (Math.floor(k / 17) % 17) / 16, b = Math.floor(k / 289) / 16;
+    assert.ok(Math.abs(id.data[i] - r) < 1e-6 && Math.abs(id.data[i + 1] - g) < 1e-6 && Math.abs(id.data[i + 2] - b) < 1e-6);
+  }
 });

@@ -17,7 +17,7 @@ Free and open source. Panels for <b>DaVinci Resolve Studio</b> and <b>Premiere P
 
 Give LUTrep a screenshot of a look you like and a frame of your footage. It builds a grade that matches, shows you a before/after preview, and lets you adjust it with a few sliders. It then applies the grade to your clip, or exports it as a `.cube` LUT.
 
-- Works with normal footage (phones, Rec.709) and **15 camera log profiles**: Sony S-Log3, Panasonic V-Log, Canon C-Log2/3, ARRI LogC3/4, Fujifilm F-Log/F-Log2, Nikon N-Log, Apple Log, DJI D-Log, Blackmagic Film Gen 5, RED Log3G10 and DaVinci Intermediate.
+- Works with normal footage (phones, Rec.709), **camera RAW photos**, and **15 camera log profiles**: Sony S-Log3, Panasonic V-Log, Canon C-Log2/3, ARRI LogC3/4, Fujifilm F-Log/F-Log2, Nikon N-Log, Apple Log, DJI D-Log, Blackmagic Film Gen 5, RED Log3G10 and DaVinci Intermediate.
 - Ignores letterbox bars in film screenshots.
 - Protects skin tones so faces don't pick up strange colours.
 - Runs locally. Your images never leave your computer.
@@ -29,7 +29,7 @@ Give LUTrep a screenshot of a look you like and a frame of your footage. It buil
 | **DaVinci Resolve Studio** | [Resolve panel](apps/resolve/README.md) | Grabs the frame and applies the grade to node 1 in one click |
 | **Premiere Pro 25.6+** | [Premiere panel](apps/premiere/README.md) | Grabs the frame at the playhead, saves the look into Lumetri (auto-apply is experimental) |
 | **Anything else**: Final Cut Pro, CapCut, After Effects, free Resolve, Vegas… | [Web version](https://luhcurry.github.io/LUTrep/) | Load a still, download a `.cube` LUT |
-| **Photos**: Photoshop, Affinity Photo, darktable, Lightroom, Capture One | [Web version, Photo mode](https://luhcurry.github.io/LUTrep/#photo) | A graded full-resolution photo, or an sRGB `.cube` LUT. See the [photo guide](docs/photo.md) |
+| **Photos**: Photoshop, Affinity Photo, darktable, Lightroom, Capture One | [Web version, Photo mode](https://luhcurry.github.io/LUTrep/#photo) | Opens camera RAW, JPEG and PNG. Gives a graded full-resolution photo (JPEG, PNG or 16-bit TIFF) or an sRGB `.cube` LUT. See the [photo guide](docs/photo.md) |
 
 Downloads for the panels are on the [Releases page](../../releases/latest).
 
@@ -91,6 +91,7 @@ npm run serve     # build, then serve the web version at http://localhost:8080
 
 - Oklab colour space by Björn Ottosson.
 - Camera curves and gamuts derived with [colour-science](https://www.colour-science.org/).
+- The web version opens RAW files with [LibRaw](https://www.libraw.org/) via [libraw-wasm](https://github.com/ybouane/libraw-wasm).
 - The Premiere panel bundles [tiny-inflate](https://github.com/foliojs/tiny-inflate) and the [jpeg-js](https://github.com/jpeg-js/jpeg-js) decoder. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 LUTrep isn't affiliated with Blackmagic Design, Adobe, or any LUT or plugin vendor.

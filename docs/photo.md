@@ -4,25 +4,27 @@ LUTrep can copy the colour grade of any reference image onto your photos. You ca
 
 **Open the photo version:** https://luhcurry.github.io/LUTrep/#photo
 
-## 1. Get a neutral photo out of your editor
+## 1. Choose your photo
 
-LUTrep works best on a photo that hasn't been styled yet. Fix the exposure and white balance, but skip creative colour edits.
+**Camera RAW files open directly**: CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF and most other formats. LUTrep decodes them in your browser with [LibRaw](https://www.libraw.org/), using the camera's white balance, and sets a starting exposure automatically. You can change it under **Advanced → Exposure (RAW)**.
+
+You can also use a photo exported from your editor. LUTrep works best on one that hasn't been styled yet: fix the exposure and white balance, but skip creative colour edits.
 
 - **Lightroom / Camera Raw:** export as **JPEG, quality 100, colour space sRGB**.
 - **Capture One:** use an export recipe set to **JPEG, sRGB**.
 - **darktable / other editors:** export as **JPEG or PNG in sRGB**.
 
-Use JPEG or PNG. Chrome and Firefox can't open TIFF files, and only Safari opens HEIC. LUTrep can't read RAW files directly yet.
+For exported photos, use JPEG or PNG. Chrome and Firefox can't open TIFF files, and only Safari opens HEIC.
 
 ## 2. Match the look
 
 1. Open the link above, or open LUTrep and switch the mode to **Photo**.
 2. **Reference:** drop, click or paste the image whose look you want.
-3. **Your photo:** click **Load photo…**.
+3. **Your photo:** click **Load photo…** and pick a RAW, JPEG or PNG file. A RAW file takes a second or two to open.
 4. Adjust the sliders while you watch the before/after preview.
 5. Download your result:
-   - **Download graded photo:** the full-resolution photo with the look applied, as JPEG or PNG.
-   - **Download LUT:** a `.cube` file (its name ends in `_sRGB`) for the editors below.
+   - **Download graded photo:** the full-resolution photo with the look applied, as JPEG or PNG. RAW files can also be saved as **16-bit TIFF**, which keeps the most detail for further editing.
+   - **Download LUT:** a `.cube` file (its name ends in `_sRGB`) for the editors below. It's built for ordinary sRGB photos, even when you matched a RAW file.
 
 Everything runs in your browser. Your photos are never uploaded anywhere.
 
@@ -56,11 +58,13 @@ darktable places this module after filmic and expects a neutral image, which sui
 
 Neither app loads `.cube` files directly. Until LUTrep can export Lightroom profiles and Capture One ICC profiles, use one of these:
 
-- **Easiest:** export a neutral JPEG (step 1), grade it in LUTrep, then use **Download graded photo**.
+- **Easiest:** open the RAW file in LUTrep, grade it, then use **Download graded photo** as a 16-bit TIFF and import that into Lightroom or Capture One.
 - **Lightroom → Photoshop round trip:** in Lightroom, **Photo → Edit In → Adobe Photoshop**, add the LUT as in the Photoshop steps above, then save. The graded copy appears in Lightroom next to the original.
 
 ## Limitations
 
-- **8-bit output.** Browsers process images in 8 bits per channel. For heavy grades on 16-bit files, apply the LUT inside your editor instead.
+- **8-bit output for JPEG and PNG.** For RAW files, choose **TIFF (16-bit)** to avoid this.
+- **RAW rendering.** LUTrep's own RAW rendering uses the camera's white balance and a simple film-style tone curve. It doesn't do lens corrections, noise reduction or highlight recovery. For those, export from your RAW editor first.
+- **RAW memory use.** A full-resolution RAW needs a lot of memory while saving (about 1 GB for a 45-megapixel file as TIFF). Phones and older computers may not manage it.
 - **Very large photos.** Photos up to about 120 megapixels are exported at full size. On browsers with lower limits (such as Safari on iPhone), the photo is reduced to about 16.7 megapixels, and LUTrep tells you when that happens.
 - **Single-reference matching.** A single reference can't fully separate a grade from what's in the picture. See the main [README](../README.md#limitations) for how to use the **Match type** slider.
