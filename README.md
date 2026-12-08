@@ -103,22 +103,14 @@ npm run serve     # build, then serve the web version at http://localhost:8080
 - [LibRaw](https://www.libraw.org/) via [libraw-wasm](https://github.com/ybouane/libraw-wasm) opens camera RAW files in the web version (LGPL 2.1 / CDDL 1.0).
 - [tiny-inflate](https://github.com/foliojs/tiny-inflate) and the [jpeg-js](https://github.com/jpeg-js/jpeg-js) decoder (itself based on Mozilla's [pdf.js](https://github.com/mozilla/pdf.js)) decode images in the Premiere panel. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-**Colour science and methods**
-- Oklab colour space by Björn Ottosson.
-- Camera log curves and gamuts derived with [colour-science](https://www.colour-science.org/), from the manufacturers' published specifications.
-- Filmic display curve: Krzysztof Narkowicz's fit of the ACES tone curve.
-- Colour transfer: the linear Monge–Kantorovich transfer and iterative distribution transfer (sliced optimal transport) of F. Pitié, A. Kokaram and R. Dahyot. The idea of smoothing transport into a field follows H. Alghamdi and R. Dahyot's work on colour transfer, and the normalised convolution of H. Knutsson and C.-F. Westin.
-- LUT smoothness and monotonicity checks follow the regularisers used in learned 3D LUTs (H. Zeng, J. Cai, L. Li, Z. Cao and L. Zhang, *Learning Image-adaptive 3D Lookup Tables*, 2020). Tone reversals are repaired with the pool-adjacent-violators algorithm for isotonic regression.
-- Match score: sliced Wasserstein distance (J. Rabin, G. Peyré, J. Delon and M. Bernot).
-- Monotone tone curves: F. Fritsch and R. Carlson's monotone cubic interpolation. Error-function approximations from Abramowitz and Stegun, and from M. Giles.
-- Lightroom profile format: Adobe's RGBTable, as defined in the DNG SDK.
-
-**Test images** (in `tests/fixtures`, from [scikit-image](https://scikit-image.org/)): astronaut (NASA, public domain), coffee (Rachel Michetti, CC0), chelsea (Stefan van der Walt, CC0), rocket (SpaceX, public domain).
+**Colour**
+- [Oklab](https://bottosson.github.io/posts/oklab/) colour space by Björn Ottosson.
+- Camera log curves and gamuts derived with [colour-science](https://www.colour-science.org/).
 
 **Tools used to build and ship LUTrep**
 - [Node.js](https://nodejs.org/) for the build and tests; [Python](https://www.python.org/) with colour-science to generate the camera profiles.
 - [GitHub Actions](https://github.com/features/actions) and [GitHub Pages](https://pages.github.com/) for testing, releases and the web version.
-- [Inno Setup](https://jrsoftware.org/isinfo.php) by Jordan Russell and Martijn Laan for the Windows installer, installed in CI with [Chocolatey](https://chocolatey.org/); Apple's `pkgbuild`, `productbuild` and `hdiutil` for the Mac installer.
+- [Inno Setup](https://jrsoftware.org/isinfo.php) for the Windows installer, installed in CI with [Chocolatey](https://chocolatey.org/); Apple's `pkgbuild`, `productbuild` and `hdiutil` for the Mac installer.
 - Adobe's UXP and Unified Plugin Installer Agent for the Premiere panel; Blackmagic Design's Workflow Integration SDK for the Resolve panel.
 - [Playwright](https://playwright.dev/) for checking the interface during development.
 
