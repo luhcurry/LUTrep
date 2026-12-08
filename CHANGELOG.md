@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.4.0
+
+### New
+- **New matching engine, now the default.** Rebuilt around three ideas, measured on LUTrep's test set (5 looks × 4 photos; lower error is better):
+
+  | Test | Classic (1.3) | New (1.4) | Change |
+  | --- | --- | --- | --- |
+  | Same scene | 0.99 | 0.95 | 4% better |
+  | 1 reference, different scene | 7.51 | 6.58 | 12% better |
+  | 3 references, different scene | 6.63 | 5.22 | 21% better |
+
+  - **Smarter tone copying.** Across different scenes, LUTrep now copies how far the reference's tones sit from *typical* footage instead of from your frame, so a night-time reference no longer darkens a daytime clip. This was the biggest source of error in 1.3.
+  - **Optimal-transport colour.** *Copy palette* now adds sliced optimal transport on top of the 1.3 transfer. It can bend some colours and not others (greens to teal, skin left alone), which a linear transfer can't. Big moves that are more likely content than grade are damped, and colours your footage doesn't contain are left alone.
+  - **Consensus across stills.** In Multi mode each still is measured separately and LUTrep keeps what they agree on (a weighted median), so one odd still can't pull the look. A still whose look clearly differs from the rest is now flagged in the quality report.
+- **Engine choice** under *Output*: **New** (recommended) or **Classic** for the exact 1.3 behaviour. Your choice is remembered and isn't changed by Reset.
+- **Test set:** added a fifth look, a selective "greens to teal, warm skin" grade, so the tests cover the kind of look the new engine is built for.
+
+### Changed
+- *Match type* now starts at 10% (was 20%). Both engines matched references from different scenes better there.
+- **The match score usually reads lower than in 1.3.** It measures how close your colours get to the reference's, *including its content*, and the new engine deliberately copies less content. The test-set errors above are the better guide.
+- **Credits** in the README now list every library, method, data source and tool LUTrep uses.
+
+### Tried and left out
+- **Automatic Match type from how well your stills agree.** On the test set, stills sharing one grade but showing different content disagree about as much as ungraded photos, and raising Match type made results worse. So LUTrep only flags a clearly odd still instead.
+- **Hue-sector curves** (separate hue and saturation shifts for 12 slices of the colour wheel). They made no measurable difference once optimal transport was in, so they were removed.
+- With **one** reference from a different scene, the new engine still doesn't beat "no grade" on average on this demanding test set (6.58 vs 6.04). Multi mode does (5.22).
+
+### Credits for this release
+- Sliced optimal transport / iterative distribution transfer: F. Pitié, A. Kokaram and R. Dahyot. Smoothing transport into a field: H. Alghamdi and R. Dahyot; normalised convolution: H. Knutsson and C.-F. Westin. Error-function inverse: M. Giles. Test image: SpaceX (public domain). Full list in the README's Credits.
+
 ## 1.3.0
 
 ### New

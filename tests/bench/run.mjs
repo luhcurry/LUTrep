@@ -28,7 +28,8 @@ function dist(a, b) {
 }
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
-export function runBench() {
+export function runBench(engine) {
+  const E = engine ? { engine } : {};
   const none = [], same = [], cross = [], multi = [], score = [];
   for (const [lookName, fn] of Object.entries(LOOKS)) {
     for (const name of NAMES) {
@@ -36,16 +37,16 @@ export function runBench() {
       none.push(dist(src.data, truth));
       // same scene
       const m1 = GL.fit(src, applyLook(fn, src), {});
-      same.push(dist(GL.applyLutToImage(GL.bakeLut(m1, { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 }, 33), src), truth));
+      same.push(dist(GL.applyLutToImage(GL.bakeLut(m1, Object.assign({ scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 }, E), 33), src), truth));
       // different scene: one reference vs three
       const others = NAMES.filter((n) => n !== name).map((n) => applyLook(fn, IMG[n]));
       for (const ref of others) {
-        const m = GL.fit(src, ref, {}), lut = GL.bakeLut(m, {}, 33);
+        const m = GL.fit(src, ref, {}), lut = GL.bakeLut(m, E, 33);
         cross.push(dist(GL.applyLutToImage(lut, src), truth));
         score.push(GL.matchScore(m, lut).closer);
       }
       const mm = GL.fit(src, others, {});
-      multi.push(dist(GL.applyLutToImage(GL.bakeLut(mm, {}, 33), src), truth));
+      multi.push(dist(GL.applyLutToImage(GL.bakeLut(mm, E, 33), src), truth));
     }
   }
   return { none: mean(none), same: mean(same), cross: mean(cross), multi: mean(multi), score: mean(score) };
@@ -54,6 +55,10 @@ export function runBench() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const r = runBench();
   console.log(`LUTrep ${GL.VERSION} test set (${Object.keys(LOOKS).length} looks × ${NAMES.length} photos)`);
+  if (process.argv.includes('--classic')) {
+    const c = runBench('classic');
+    console.log(`  Classic engine: same ${c.same.toFixed(2)} · 1 reference ${c.cross.toFixed(2)} · 3 references ${c.multi.toFixed(2)} · score ${(c.score * 100).toFixed(1)}%`);
+  }
   console.log(`  no grade at all, error   ${r.none.toFixed(2)}`);
   console.log(`  same scene, error        ${r.same.toFixed(2)}`);
   console.log(`  1 reference, error       ${r.cross.toFixed(2)}`);

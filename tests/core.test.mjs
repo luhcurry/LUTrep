@@ -319,7 +319,7 @@ test('match score: a same-scene match closes most of the gap', () => {
 });
 
 test('soft gamut: saturated colours stay in range and change smoothly', () => {
-  const g = GL.buildGrade(GL.fit(fixture('coffee'), look(fixture('astronaut')), {}), { saturation: 2, strength: 1 });
+  const g = GL.buildGrade(GL.fit(fixture('coffee'), look(fixture('astronaut')), {}), { saturation: 2, strength: 1, engine: 'classic' });
   const o = [0, 0, 0]; let prev = null, maxJump = 0;
   for (let k = 0; k <= 100; k++) { // walk from grey to pure red
     const t = k / 100; g(0.5 + 0.5 * t, 0.5 - 0.5 * t, 0.5 - 0.5 * t, o);
@@ -335,4 +335,39 @@ test('slider groups list every slider exactly once', () => {
   const grouped = GL.SLIDER_GROUPS.flatMap((g) => g.keys).sort();
   assert.deepEqual(grouped, all);
   for (const k of grouped) assert.ok(GL.sliderDef(k));
+});
+
+test('new engine: saturated colours stay in range without sudden jumps', () => {
+  const g = GL.buildGrade(GL.fit(fixture('coffee'), look(fixture('astronaut')), {}), { saturation: 2, strength: 1 });
+  const o = [0, 0, 0]; let prev = null, maxJump = 0;
+  for (let k = 0; k <= 100; k++) {
+    const t = k / 100; g(0.5 + 0.5 * t, 0.5 - 0.5 * t, 0.5 - 0.5 * t, o);
+    for (const v of o) assert.ok(v >= 0 && v <= 1);
+    if (prev) maxJump = Math.max(maxJump, Math.abs(o[0] - prev[0]) + Math.abs(o[1] - prev[1]) + Math.abs(o[2] - prev[2]));
+    prev = [...o];
+  }
+  assert.ok(maxJump < 0.1, 'max step ' + maxJump);
+});
+
+test('engines: new is the default, Classic is still available and differs', () => {
+  assert.equal(GL.DEFAULTS.engine, 'new');
+  const m = GL.fit(fixture('coffee'), [look(fixture('astronaut')), look(fixture('chelsea'))], {});
+  const a = GL.bakeLut(m, {}, 17), b = GL.bakeLut(m, { engine: 'classic' }, 17);
+  let md = 0; for (let i = 0; i < a.data.length; i++) md = Math.max(md, Math.abs(a.data[i] - b.data[i]));
+  assert.ok(md > 0.005, 'engines should differ');
+});
+
+test('multi reference: a still with a different look is flagged', () => {
+  const r = look(fixture('astronaut'));
+  assert.equal(GL.fit(fixture('coffee'), r, {}).agreement, null);
+  assert.equal(GL.fit(fixture('coffee'), [r, r, r], {}).agreement.outlier, -1);
+  const green = (img) => { const d = new Uint8ClampedArray(img.data); for (let i = 0; i < d.length; i += 4) { d[i] *= 0.45; d[i + 2] *= 0.55; d[i + 1] = Math.min(255, d[i + 1] * 1.1 + 12); } return { ...img, data: d }; };
+  const a = GL.fit(fixture('coffee'), [r, look(fixture('chelsea')), look(fixture('rocket')), green(fixture('coffee'))], {}).agreement;
+  assert.equal(a.outlier, 3, JSON.stringify(a.dist));
+});
+
+test('new engine: transport is deterministic', () => {
+  const f = fixture('coffee'), r = look(fixture('astronaut'));
+  const a = GL.bakeLut(GL.fit(f, r, {}), { palette: 1 }, 17), b = GL.bakeLut(GL.fit(f, r, {}), { palette: 1 }, 17);
+  assert.deepEqual(Array.from(a.data), Array.from(b.data));
 });

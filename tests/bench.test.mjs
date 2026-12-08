@@ -16,6 +16,6 @@ test('test set: several references beat one', () => {
   assert.ok(r.multi < r.cross * 0.95, `multi ${r.multi.toFixed(2)} vs single ${r.cross.toFixed(2)}`);
 });
 test('test set: same-scene and multi-reference matches improve on no grade', () => {
-  // (a single reference from a different scene doesn't yet beat "no grade" on this hard set: see CHANGELOG 1.3.0)
+  // (one reference from a different scene still doesn't beat "no grade" on this hard set: see CHANGELOG 1.4.0)
   for (const k of ['same', 'multi']) assert.ok(r[k] < r.none, k);
 });
