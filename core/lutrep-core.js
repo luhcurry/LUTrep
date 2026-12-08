@@ -208,6 +208,12 @@
     const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
     return x >= 0 ? y : -y;
   }
+  function erfinv(y) { // Giles' approximation, enough for quantile anchors
+    const w = -Math.log((1 - y) * (1 + y)); let x;
+    if (w < 5) { const t = w - 2.5; x = 2.81022636e-08; for (const c of [3.43273939e-07, -3.5233877e-06, -4.39150654e-06, 0.00021858087, -0.00125372503, -0.00417768164, 0.246640727, 1.50140941]) x = c + x * t; }
+    else { const t = Math.sqrt(w) - 3; x = -0.000200214257; for (const c of [0.000100950558, 0.00134934322, -0.00367342844, 0.00573950773, -0.0076224613, 0.00943887047, 1.00167406, 2.83297682]) x = c + x * t; }
+    return x * y;
+  }
   const priorCdf = (L) => 0.5 * (1 + erf((L - PRIOR.muL) / (PRIOR.sdL * Math.SQRT2)));
 
   // ---------- fitting ----------
@@ -278,15 +284,20 @@
     const qS = quantiles(S.L), qR = quantiles(R.L);
     const muS = mean(S.L), muR = mean(R.L);
     const sdS = std(S.L, muS), sdR = std(R.L, muR);
-    return {
+    const model = {
       profile: opts.profile || 'rec709', exposure: opts.exposure || 0, display,
       cdfS, qR, qS, muS, muR, sdS, sdR,
       zS: zoneStats(S, cdfS), zR: zoneStats(R, cdfR),
       nS: neutralTints(S, cdfS), nR: neutralTints(R, cdfR),
       bars: R.bars, refCount: R.count,
       score: scoreSamples(codes, R),
+      // 1.4 engine: each still's own statistics (for consensus) and colour samples (for transport)
+      perRef: R.each.map((e) => { const c = buildCdf(e.S.L); return { weight: e.weight, q: quantiles(e.S.L), n: neutralTints(e.S, c) }; }),
+      otS: subsample3([S.L, S.a, S.b], OT_N), otR: subsample3([R.L, R.a, R.b], OT_N),
       summary: { srcMeanL: muS, refMeanL: muR, srcContrast: sdS, refContrast: sdR },
     };
+    model.agreement = refAgreement(model.perRef); // flags a still whose look differs from the others (null for one)
+    return model;
   }
 
   /**
@@ -299,18 +310,142 @@
     const w = refs.map((_, i) => Math.max(0, weights && weights[i] != null ? +weights[i] : 1));
     const wsum = w.reduce((a, b) => a + b, 0) || refs.length;
     const conv = makeConverter('rec709', 0, display), toL = transfer(display).toLin;
-    const L = [], A = [], B = [];
+    const L = [], A = [], B = [], each = [];
     let bars = null;
     refs.forEach((img, i) => {
       if (!w[i] && wsum) return;
       const n = Math.max(2000, Math.round(60000 * (w[i] || 1) / wsum));
-      const r = sampleOklab(img, conv, n, toL);
+      const r = sampleOklab(img, conv, Math.max(n, 20000), toL);
       if (!bars) bars = r.bars;
+      each.push({ S: r, weight: w[i] || 1 });
       // trim to the share so each still counts as intended, whatever its size
       const k = Math.min(r.L.length, n), step = r.L.length / k;
       for (let j = 0; j < k; j++) { const q = Math.floor(j * step); L.push(r.L[q]); A.push(r.a[q]); B.push(r.b[q]); }
     });
-    return { L: Float64Array.from(L), a: Float64Array.from(A), b: Float64Array.from(B), bars, count: refs.length };
+    return { L: Float64Array.from(L), a: Float64Array.from(A), b: Float64Array.from(B), bars, count: refs.length, each };
+  }
+
+  // ---------- 1.4 engine: consensus, transport, hue sectors ----------
+  const OT_N = 4000;
+  /** Weighted median: robust "what most stills agree on". */
+  function wmedian(vals, ws) {
+    const idx = vals.map((_, i) => i).sort((i, j) => vals[i] - vals[j]);
+    const tot = ws.reduce((a, b) => a + b, 0); let acc = 0;
+    for (const i of idx) { acc += ws[i]; if (acc >= tot / 2) return vals[i]; }
+    return vals[idx[idx.length - 1]];
+  }
+  /**
+   * How closely several stills agree on their grade (0 = not at all, 1 = identical), from their neutral tints and
+   * saturation. Content varies between stills; a deliberate grade doesn't.
+   */
+  /**
+   * Finds a still that doesn't share the others' look: its neutral tints and saturation sit far from the
+   * consensus. (A general "how much do they agree" score isn't reported: on the test set, stills with the same
+   * grade but different content spread as much as ungraded photos, so it would mislead.) Returns {outlier, dist}.
+   */
+  function refAgreement(perRef) {
+    if (perRef.length < 2) return null;
+    const ws = perRef.map((r) => r.weight);
+    const cons = [0, 1, 2].map((z) => ({ a: wmedian(perRef.map((r) => r.n.tints[z].a), ws), b: wmedian(perRef.map((r) => r.n.tints[z].b), ws) }));
+    const cC = wmedian(perRef.map((r) => r.n.medC), ws);
+    const dist = perRef.map((r) => {
+      let d = 0; for (let z = 0; z < 3; z++) d += Math.hypot(r.n.tints[z].a - cons[z].a, r.n.tints[z].b - cons[z].b) / 3;
+      return d + 0.5 * Math.abs(r.n.medC - cC);
+    });
+    const sorted = [...dist].sort((x, y) => x - y), med = sorted[Math.floor((sorted.length - 1) / 2)];
+    let outlier = -1;
+    if (perRef.length >= 3) dist.forEach((d, i) => { if (d > 0.06 && d > 2.2 * med && (outlier < 0 || d > dist[outlier])) outlier = i; });
+    return { outlier, dist };
+  }
+  /** Deterministic pseudo-random rotations for sliced transport. */
+  function rotations(n, seed) {
+    let s = seed >>> 0; const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      // random orthonormal basis via Gram-Schmidt on gaussian-ish vectors
+      const g = () => { let u = 0; for (let k = 0; k < 6; k++) u += rnd(); return u - 3; };
+      const v1 = [g(), g(), g()], n1 = Math.hypot(...v1); v1.forEach((x, j) => { v1[j] = x / n1; });
+      let v2 = [g(), g(), g()]; const d = v2[0] * v1[0] + v2[1] * v1[1] + v2[2] * v1[2];
+      v2 = v2.map((x, j) => x - d * v1[j]); const n2 = Math.hypot(...v2); v2 = v2.map((x) => x / n2);
+      const v3 = [v1[1] * v2[2] - v1[2] * v2[1], v1[2] * v2[0] - v1[0] * v2[2], v1[0] * v2[1] - v1[1] * v2[0]];
+      out.push([v1, v2, v3]);
+    }
+    return out;
+  }
+  const OT_ROT = rotations(24, 1234);
+  /**
+   * Sliced optimal transport (Pitié's iterative distribution transfer): moves the frame's colour cloud until
+   * every 1-D projection matches the reference's. Returns the moved copy of src.
+   */
+  function slicedTransport(src, dst) {
+    const n = src.length / 3, m = dst.length / 3, X = Float64Array.from(src);
+    const px = new Float64Array(n), py = new Float64Array(m), order = new Uint32Array(n);
+    for (const basis of OT_ROT) for (const d of basis) {
+      for (let i = 0; i < n; i++) px[i] = X[i * 3] * d[0] + X[i * 3 + 1] * d[1] + X[i * 3 + 2] * d[2];
+      for (let i = 0; i < m; i++) py[i] = dst[i * 3] * d[0] + dst[i * 3 + 1] * d[1] + dst[i * 3 + 2] * d[2];
+      py.sort();
+      for (let i = 0; i < n; i++) order[i] = i;
+      order.sort((i, j) => px[i] - px[j]);
+      for (let r = 0; r < n; r++) {
+        const i = order[r], t = ((r + 0.5) / n) * (m - 1), k = Math.min(m - 2, Math.floor(t));
+        const target = lerp(py[k], py[k + 1], t - k), delta = target - px[i];
+        X[i * 3] += delta * d[0]; X[i * 3 + 1] += delta * d[1]; X[i * 3 + 2] += delta * d[2];
+      }
+    }
+    return X;
+  }
+  /**
+   * Turns per-sample colour moves into a smooth field over Oklab (normalised convolution on a lattice):
+   * colours near many samples follow them; colours the frame never showed get little or no move.
+   * `tau` damps large moves, which are more likely content differences than grade.
+   */
+  const FG = { nL: 12, nA: 28, a0: -0.35, a1: 0.35 };
+  function transportField(S, moved, tau, kScale) {
+    const { nL, nA } = FG, size = nL * nA * nA, W = new Float64Array(size), DA = new Float64Array(size), DB = new Float64Array(size);
+    const n = S.length / 3, toI = (a) => (a - FG.a0) / (FG.a1 - FG.a0) * (nA - 1);
+    for (let i = 0; i < n; i++) {
+      const L = S[i * 3], a = S[i * 3 + 1], b = S[i * 3 + 2];
+      let da = moved[i * 3 + 1] - a, db = moved[i * 3 + 2] - b;
+      const mag = Math.hypot(da, db), damp = 1 / Math.sqrt(1 + (mag / tau) * (mag / tau));
+      da *= damp; db *= damp;
+      const x = clamp(L, 0, 1) * (nL - 1), y = clamp(toI(a), 0, nA - 1), z = clamp(toI(b), 0, nA - 1);
+      const x0 = Math.min(nL - 2, Math.floor(x)), y0 = Math.min(nA - 2, Math.floor(y)), z0 = Math.min(nA - 2, Math.floor(z));
+      const fx = x - x0, fy = y - y0, fz = z - z0;
+      for (let c = 0; c < 8; c++) {
+        const ix = x0 + (c & 1), iy = y0 + ((c >> 1) & 1), iz = z0 + ((c >> 2) & 1);
+        const w = ((c & 1) ? fx : 1 - fx) * (((c >> 1) & 1) ? fy : 1 - fy) * (((c >> 2) & 1) ? fz : 1 - fz);
+        const j = (ix * nA + iy) * nA + iz; W[j] += w; DA[j] += w * da; DB[j] += w * db;
+      }
+    }
+    const blur = (F) => { // separable [1 4 6 4 1] along each axis, twice
+      const k = [1, 4, 6, 4, 1], dims = [nL, nA, nA], str = [nA * nA, nA, 1];
+      for (let pass = 0; pass < 2; pass++) for (let ax = 0; ax < 3; ax++) {
+        const G = new Float64Array(size);
+        for (let j = 0; j < size; j++) {
+          const pos = ax === 0 ? Math.floor(j / (nA * nA)) : ax === 1 ? Math.floor(j / nA) % nA : j % nA;
+          let s = 0, ws = 0;
+          for (let t = -2; t <= 2; t++) { const q = pos + t; if (q < 0 || q >= dims[ax]) continue; s += k[t + 2] * F[j + t * str[ax]]; ws += k[t + 2]; }
+          G[j] = s / ws;
+        }
+        F.set(G);
+      }
+    };
+    blur(W); blur(DA); blur(DB);
+    const K = (kScale == null ? 0.15 : kScale) * n / size + 1e-6; // regions with few samples fall back to "no move"
+    const FA = new Float32Array(size), FB = new Float32Array(size);
+    for (let j = 0; j < size; j++) { FA[j] = DA[j] / (W[j] + K); FB[j] = DB[j] / (W[j] + K); }
+    return function (L, a, b, out) {
+      const x = clamp(L, 0, 1) * (nL - 1), y = clamp(toI(a), 0, nA - 1), z = clamp(toI(b), 0, nA - 1);
+      const x0 = Math.min(nL - 2, Math.floor(x)), y0 = Math.min(nA - 2, Math.floor(y)), z0 = Math.min(nA - 2, Math.floor(z));
+      const fx = x - x0, fy = y - y0, fz = z - z0;
+      let ra = 0, rb = 0;
+      for (let c = 0; c < 8; c++) {
+        const ix = x0 + (c & 1), iy = y0 + ((c >> 1) & 1), iz = z0 + ((c >> 2) & 1);
+        const w = ((c & 1) ? fx : 1 - fx) * (((c >> 1) & 1) ? fy : 1 - fy) * (((c >> 2) & 1) ? fz : 1 - fz);
+        const j = (ix * nA + iy) * nA + iz; ra += w * FA[j]; rb += w * FB[j];
+      }
+      out[0] = ra; out[1] = rb; return out;
+    };
   }
 
   // ---------- match score ----------
@@ -369,7 +504,12 @@
   }
 
   // ---------- grade construction ----------
-  const DEFAULTS = { strength: 0.8, tone: 0.6, brightness: 0.5, colour: 1, saturation: 1, skin: 0.6, scene: 0.2, palette: 0.3, stretchMin: 0.5, stretchMax: 1.8 };
+  const DEFAULTS = { strength: 0.8, tone: 0.6, brightness: 0.5, colour: 1, saturation: 1, skin: 0.6, scene: 0.1, palette: 0.3, stretchMin: 0.5, stretchMax: 1.8, engine: 'new' };
+  // New-engine constants, tuned on the test set (tests/bench):
+  //   priorMid: across different scenes, how much of the reference's mid-tone offset (from typical footage) to copy
+  //   tau0/tau1: how large a colour move the transport trusts before damping it, at Different / Same scene (Oklab)
+  //   fieldK: how many samples a colour needs nearby before the transport moves it (else it falls back to no move)
+  const NEW_ENGINE = { priorMid: 0.6, tau0: 0.05, tau1: 0.25, fieldK: 0.15 };
 
   /** Monotone cubic (Fritsch–Carlson) interpolator through (xs, ys), linear extrapolation outside. */
   function monotoneCurve(xs, ys) {
@@ -400,15 +540,26 @@
     // 1 = same scene (full statistical match); 0 = different scene (only copy what is content-independent).
     const al = clamp(o.scene, 0, 1);
     const cdfIn = (L) => al * model.cdfS(L) + (1 - al) * priorCdf(L);
+    const isNew = o.engine !== 'classic' && !!model.perRef;
+    const NE = Object.assign({}, NEW_ENGINE, o.tuning || {});
+    // the new engine reads the references through consensus: per statistic, the weighted median of the stills
+    const pr = isNew ? model.perRef : null, prW = pr ? pr.map((r) => r.weight) : null;
+    const qR = isNew ? (p) => wmedian(pr.map((r) => r.q(p)), prW) : model.qR;
 
     // ---- tone: black point, white point and mid-tones through quantile anchors
     const P = [0.01, 0.25, 0.5, 0.75, 0.99];
     const midTrust = lerp(0.3, 1, al);
-    const medShift = model.qR(0.5) - model.qS(0.5);
+    const medShift = qR(0.5) - model.qS(0.5);
     const xs = [], ys = [];
     for (let k = 0; k < P.length; k++) {
-      const x = model.qS(P[k]), r = model.qR(P[k]);
-      const y = (k === 0 || k === P.length - 1) ? r : lerp(x + o.brightness * medShift, r, midTrust);
+      const x = model.qS(P[k]), r = qR(P[k]);
+      let y = (k === 0 || k === P.length - 1) ? r : lerp(x + o.brightness * medShift, r, midTrust);
+      if (isNew) {
+        // different scene: copy how far the reference sits from typical footage, not from this frame
+        const qp = PRIOR.muL + PRIOR.sdL * Math.SQRT2 * erfinv(2 * P[k] - 1);
+        const dDiff = (k === 0 || k === P.length - 1) ? r - clamp(qp, 0, 1) : (r - clamp(qp, 0, 1)) * NE.priorMid * (0.5 + o.brightness);
+        y = lerp(x + dDiff, r, al);
+      }
       if (xs.length && x < xs[xs.length - 1] + 0.03) continue; // skip anchors that are too close (clipped footage)
       xs.push(x); ys.push(Math.max(y, ys.length ? ys[ys.length - 1] + 0.005 : -1));
     }
@@ -431,8 +582,11 @@
     // ---- colour, model 1 ("look"): per-zone tint from near-neutral pixels + overall saturation
     const tintTrust = lerp(0.3, 1, al);
     const tIn = model.nS.tints.map((t) => ({ a: lerp(PRIOR.ta, t.a, tintTrust), b: lerp(PRIOR.tb, t.b, tintTrust) }));
-    const tR = model.nR.tints;
-    const sat = clamp(model.nR.medC / Math.max(1e-4, lerp(PRIOR.medC, model.nS.medC, al)), 0.55, 1.5);
+    const tR = isNew ? [0, 1, 2].map((z) => ({ a: wmedian(pr.map((r) => r.n.tints[z].a), prW), b: wmedian(pr.map((r) => r.n.tints[z].b), prW) })) : model.nR.tints;
+    const refMedC = isNew ? wmedian(pr.map((r) => r.n.medC), prW) : model.nR.medC;
+    const sat = clamp(refMedC / Math.max(1e-4, lerp(PRIOR.medC, model.nS.medC, al)), 0.55, 1.5);
+    let field = null;
+    const fd = [0, 0];
     // ---- colour, model 2 ("palette"): full per-zone colour distribution transfer (MKL)
     const zIn = model.zS.map((z) => ({
       ma: lerp(PRIOR.ma, z.ma, al), mb: lerp(PRIOR.mb, z.mb, al),
@@ -440,6 +594,27 @@
     }));
     const Ts = [0, 1, 2].map((z) => mkl(zIn[z].C, model.zR[z].C, o.stretchMin, o.stretchMax));
     const w = [0, 0, 0], lab = [0, 0, 0], lin = [0, 0, 0];
+    function mklAt(L0, a0, b0, out) { // the classic palette transfer (linear per zone)
+      zoneWeights(cdfIn(L0), w);
+      let pa = 0, pb = 0;
+      for (let z = 0; z < 3; z++) {
+        const S = zIn[z], R = model.zR[z], T = Ts[z], da = a0 - S.ma, db = b0 - S.mb;
+        pa += w[z] * (T[0] * da + T[1] * db + R.ma); pb += w[z] * (T[2] * da + T[3] * db + R.mb);
+      }
+      out[0] = pa; out[1] = pb; return out;
+    }
+    // ---- new engine "palette": the linear transfer first, then sliced optimal transport for what it can't do
+    // (bending some hues and not others), smoothed into a colour field. Cached per Match type.
+    if (isNew && o.palette > 0) {
+      model._fields = model._fields || {};
+      const key = al.toFixed(2) + '|' + NE.tau0 + '|' + NE.tau1 + '|' + NE.fieldK;
+      if (!model._fields[key]) {
+        const S = model.otS, src = new Float64Array(S.length), t = [0, 0];
+        for (let i = 0; i < S.length; i += 3) { mklAt(S[i], S[i + 1], S[i + 2], t); src[i] = S[i]; src[i + 1] = t[0]; src[i + 2] = t[1]; }
+        model._fields[key] = transportField(src, slicedTransport(src, model.otR), lerp(NE.tau0, NE.tau1, al), NE.fieldK);
+      }
+      field = model._fields[key];
+    }
 
     // Soft gamut compression: colours inside KNEE of the way to the gamut edge are untouched; beyond that,
     // chroma is eased in smoothly so saturated colours approach the edge without a visible kink.
@@ -476,6 +651,7 @@
         pa += w[z] * (T[0] * da + T[1] * db + R.ma);
         pb += w[z] * (T[2] * da + T[3] * db + R.mb);
       }
+      if (field) { field(L0, pa, pb, fd); pa += fd[0]; pb += fd[1]; }
       let na = lerp(la, pa, o.palette), nb = lerp(lb, pb, o.palette);
       na = lerp(a0, na, o.colour); nb = lerp(b0, nb, o.colour);
       // skin protection: keep skin hues close to the source, allow a gentle tint
@@ -982,7 +1158,7 @@
   }
 
   const api = {
-    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.3.0', LUT_SIZES: [33, 65],
+    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.4.0', LUT_SIZES: [33, 65],
     listProfiles, makeConverter, fit, buildGrade, bakeLut, repairMonotone, lutQuality, matchScore, bakeConversionLut, toCube, identityLut,
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,

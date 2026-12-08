@@ -19,6 +19,16 @@ export const LOOKS = {
     const l = luma(r, g, b), d = (v) => Math.pow(cl(v), 1.3) * 0.9;
     return [d(r) * 0.92, d(g) + 0.03 * (1 - l), d(b) * 0.98 + 0.02];
   },
+  // a selective look: greens and cyans pushed to teal, oranges and skin warmed, other hues left alone
+  'selective-teal': (r, g, b) => {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), c = mx - mn;
+    let h = 0;
+    if (c > 1e-6) h = mx === r ? ((g - b) / c) % 6 : mx === g ? (b - r) / c + 2 : (r - g) / c + 4;
+    h = (h * 60 + 360) % 360;
+    const bump = (center, width) => { let d = Math.abs(h - center); if (d > 180) d = 360 - d; return Math.max(0, 1 - d / width) * Math.min(1, c * 4); };
+    const teal = bump(140, 60), warm = bump(30, 25);
+    return [r - 0.10 * teal + 0.06 * warm, g - 0.02 * teal + 0.01 * warm, b + 0.10 * teal - 0.05 * warm];
+  },
 };
 export function applyLook(fn, img) {
   const d = new Uint8ClampedArray(img.data.length);

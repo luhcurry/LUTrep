@@ -50,18 +50,20 @@ For photo editors, use **Photo mode**: its LUTs are built for sRGB images. It ca
 
 ## How it works
 
+LUTrep has two engines. **New** (the default since 1.4) is described here; **Classic** (1.3 and earlier) is still available under *Output → Engine*.
+
 1. **Camera conversion.** Log footage is decoded with the manufacturer's published curve and gamut, then mapped to Rec.709 with a filmic tone curve.
-1. **Several references (optional).** In Multi mode, each still gets an equal share of the colour samples (adjustable with its weight), so the shared look is reinforced and one-off content is diluted.
-2. **Tone match.** Black point, white point and mid-tones are matched in the perceptual [Oklab](https://bottosson.github.io/posts/oklab/) colour space.
-3. **Colour match.** Shadows, mid-tones and highlights are matched separately: the tint of near-neutral areas, overall saturation, and (with *Copy palette*) the full colour spread using a Monge–Kantorovich transfer.
-4. **Safety.** Skin protection, a soft highlight shoulder, soft gamut compression and a strength control keep the result usable.
-5. **Bake and check.** Everything is baked into a 33- or 65-point 3D LUT. Any tone reversals (a brighter input giving a darker output, the main cause of banding) are repaired, and the LUT is checked for banding risk, hue jumps and clipping in the colours your footage actually contains.
+2. **References.** In Multi mode, each still is measured on its own and LUTrep keeps what they agree on: for every statistic (tone points, neutral tints, saturation) it takes the weighted median across the stills, so one odd still can't pull the look. A still whose look clearly differs from the rest is flagged.
+3. **Tone match** in the perceptual [Oklab](https://bottosson.github.io/posts/oklab/) colour space. With *Different scene*, LUTrep copies how far the reference's black point, white point and mid-tones sit from typical footage, not from your frame, so a dark night scene doesn't darken a daytime clip. With *Same scene*, it copies the reference's tones directly.
+4. **Colour match.** Shadows, mid-tones and highlights get the reference's tint and saturation. *Copy palette* adds a full colour transfer in two steps: a linear (Monge–Kantorovich) transfer per tonal zone, then **sliced optimal transport** for what a linear transfer can't do, such as moving greens to teal while leaving skin alone. The transport is smoothed into a colour field, large moves (more likely content than grade) are damped, and colours your footage doesn't contain are left alone.
+5. **Safety.** Skin protection, a soft highlight shoulder, soft gamut compression and a strength control keep the result usable.
+6. **Bake and check.** Everything is baked into a 33- or 65-point 3D LUT. Any tone reversals (a brighter input giving a darker output, the main cause of banding) are repaired, and the LUT is checked for banding risk, hue jumps and clipping in the colours your footage actually contains.
 
 All of this lives in [`core/lutrep-core.js`](core/lutrep-core.js), a single dependency-free file shared by every version.
 
 ## Limitations
 
-- **A single still can't fully tell the grade apart from what's in the picture.** Using several stills (Multi mode) helps a lot, because what they share is the grade and what differs is content. A reference full of red cars and blue sky looks "red and blue" partly because of its content. The *Match type* slider handles this: leave it near *Different scene* when copying a film look, and move it to *Same scene* only when the reference shows the same place and light. In tests where the reference and footage show the same scene, LUTrep recovers the grade very closely. With different scenes it gives a convincing starting point, not an exact copy.
+- **A single still can't fully tell the grade apart from what's in the picture.** A reference full of red cars and blue sky looks "red and blue" partly because of its content. Using several stills (Multi mode) helps a lot, because what they share is the grade and what differs is content. The *Match type* slider also helps: leave it near *Different scene* when copying a film look, and move it to *Same scene* only when the reference shows the same place and light. On LUTrep's test set, same-scene matches recover the grade very closely and three references beat no grade by a clear margin. With **one** reference from a different scene, the result is a convincing starting point but on average not closer to the true grade than leaving the clip alone, so expect to adjust it.
 - **Graphic or cartoon references** with a few flat colours match less well than photographic ones.
 - **The Premiere auto-apply is experimental**, because Adobe hasn't documented setting a Lumetri LUT from a plugin. The LUT is always saved, so you can apply it by hand.
 - The panels are new. Please [open an issue](../../issues) if something doesn't work in your version of Resolve or Premiere.
@@ -97,10 +99,28 @@ npm run serve     # build, then serve the web version at http://localhost:8080
 
 ## Credits
 
+**Libraries bundled with LUTrep**
+- [LibRaw](https://www.libraw.org/) via [libraw-wasm](https://github.com/ybouane/libraw-wasm) opens camera RAW files in the web version (LGPL 2.1 / CDDL 1.0).
+- [tiny-inflate](https://github.com/foliojs/tiny-inflate) and the [jpeg-js](https://github.com/jpeg-js/jpeg-js) decoder (itself based on Mozilla's [pdf.js](https://github.com/mozilla/pdf.js)) decode images in the Premiere panel. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+**Colour science and methods**
 - Oklab colour space by Björn Ottosson.
-- Camera curves and gamuts derived with [colour-science](https://www.colour-science.org/).
-- The web version opens RAW files with [LibRaw](https://www.libraw.org/) via [libraw-wasm](https://github.com/ybouane/libraw-wasm).
-- The Premiere panel bundles [tiny-inflate](https://github.com/foliojs/tiny-inflate) and the [jpeg-js](https://github.com/jpeg-js/jpeg-js) decoder. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Camera log curves and gamuts derived with [colour-science](https://www.colour-science.org/), from the manufacturers' published specifications.
+- Filmic display curve: Krzysztof Narkowicz's fit of the ACES tone curve.
+- Colour transfer: the linear Monge–Kantorovich transfer and iterative distribution transfer (sliced optimal transport) of F. Pitié, A. Kokaram and R. Dahyot. The idea of smoothing transport into a field follows H. Alghamdi and R. Dahyot's work on colour transfer, and the normalised convolution of H. Knutsson and C.-F. Westin.
+- LUT smoothness and monotonicity checks follow the regularisers used in learned 3D LUTs (H. Zeng, J. Cai, L. Li, Z. Cao and L. Zhang, *Learning Image-adaptive 3D Lookup Tables*, 2020). Tone reversals are repaired with the pool-adjacent-violators algorithm for isotonic regression.
+- Match score: sliced Wasserstein distance (J. Rabin, G. Peyré, J. Delon and M. Bernot).
+- Monotone tone curves: F. Fritsch and R. Carlson's monotone cubic interpolation. Error-function approximations from Abramowitz and Stegun, and from M. Giles.
+- Lightroom profile format: Adobe's RGBTable, as defined in the DNG SDK.
+
+**Test images** (in `tests/fixtures`, from [scikit-image](https://scikit-image.org/)): astronaut (NASA, public domain), coffee (Rachel Michetti, CC0), chelsea (Stefan van der Walt, CC0), rocket (SpaceX, public domain).
+
+**Tools used to build and ship LUTrep**
+- [Node.js](https://nodejs.org/) for the build and tests; [Python](https://www.python.org/) with colour-science to generate the camera profiles.
+- [GitHub Actions](https://github.com/features/actions) and [GitHub Pages](https://pages.github.com/) for testing, releases and the web version.
+- [Inno Setup](https://jrsoftware.org/isinfo.php) by Jordan Russell and Martijn Laan for the Windows installer, installed in CI with [Chocolatey](https://chocolatey.org/); Apple's `pkgbuild`, `productbuild` and `hdiutil` for the Mac installer.
+- Adobe's UXP and Unified Plugin Installer Agent for the Premiere panel; Blackmagic Design's Workflow Integration SDK for the Resolve panel.
+- [Playwright](https://playwright.dev/) for checking the interface during development.
 
 LUTrep isn't affiliated with Blackmagic Design, Adobe, or any LUT or plugin vendor.
 

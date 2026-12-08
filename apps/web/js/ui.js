@@ -53,12 +53,16 @@
     det.open = store.get('group.' + det.dataset.group, det.dataset.group === 'output' ? '0' : '1') === '1';
     det.addEventListener('toggle', () => store.set('group.' + det.dataset.group, det.open ? '1' : '0'));
   });
+  const engSel = $('engine');
+  engSel.value = store.get('engine', 'new') === 'classic' ? 'classic' : 'new';
+  state.settings.engine = engSel.value;
+  engSel.addEventListener('change', () => { state.settings.engine = engSel.value; store.set('engine', engSel.value); rebuild(); });
   const sizeSel = $('lutSize');
   sizeSel.value = store.get('lutSize', '33') === '65' ? '65' : '33';
   state.lutSize = +sizeSel.value;
   sizeSel.addEventListener('change', () => { state.lutSize = +sizeSel.value; store.set('lutSize', sizeSel.value); });
   $('resetBtn').addEventListener('click', () => {
-    Object.assign(state.settings, CC.DEFAULTS, { exposure: state.raw ? state.raw.autoEv : 0 });
+    Object.assign(state.settings, CC.DEFAULTS, { exposure: state.raw ? state.raw.autoEv : 0, engine: state.settings.engine });
     ALL.forEach((d) => { d.input.value = state.settings[d.key]; d.show(); });
     refit();
   });
@@ -399,7 +403,12 @@
     $('qScore').textContent = s ? 'Colours ' + Math.round(Math.max(0, s.closer) * 100) + '% closer to the reference' + (n > 1 ? 's' : '') : '';
     $('qScoreNote').textContent = (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied, not the content.' : '');
     const list = $('qList'); list.textContent = '';
-    const items = q.warnings.length ? q.warnings : [{ level: 'ok', text: 'No problems found: smooth, no banding risk, no hue jumps.' }];
+    const items = q.warnings.length ? q.warnings.slice() : [{ level: 'ok', text: 'No problems found: smooth, no banding risk, no hue jumps.' }];
+    const ag = state.model.agreement, act = activeRefs();
+    if (ag && ag.outlier >= 0 && act[ag.outlier]) {
+      const idx = state.refs.indexOf(state.refs.find((r) => r.url === act[ag.outlier].url));
+      items.unshift({ level: 'warn', text: 'Still ' + (idx + 1) + ' looks different from the others. Check it shares the same look, or set its weight to off.' });
+    }
     for (const w of items) { const li = document.createElement('li'); li.className = w.level; li.textContent = w.text; list.appendChild(li); }
     $('quality').hidden = false;
   }
