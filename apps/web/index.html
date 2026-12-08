@@ -11,6 +11,8 @@
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+<div class="flow" aria-hidden="true"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
 <header>
   <div class="brand"><span class="logo"></span> LUTrep</div>
   <div class="links">
@@ -71,6 +73,8 @@
       <canvas id="canvas" width="640" height="360"></canvas>
       <div id="divider" hidden><span></span></div>
       <div id="empty" class="muted">Add a reference and a frame to see the match</div>
+      <span id="holdBadge" hidden>Before</span>
+      <button id="holdBtn" type="button" hidden title="Hold to see the footage without the grade (or hold the B key)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>Hold to compare <kbd>B</kbd></button>
     </div>
   </section>
 
@@ -96,6 +100,11 @@
       </label>
       <p class="muted small">65-point LUTs follow strong looks more closely in apps that use simpler LUT maths. Previews always use 33.</p>
     </details>
+    <div id="applyBar" class="apply-bar">
+      <div class="ab-text"><strong id="abTitle">Preview up to date</strong><span id="abNote">Move a slider, then Apply</span></div>
+      <button id="undoBtn" class="secondary" type="button" disabled title="Go back to the settings from before your last Apply">Undo</button>
+      <button id="applyChanges" class="primary" type="button" disabled title="Update the preview with your changes (Ctrl/⌘+Enter)">Apply</button>
+    </div>
     <div id="quality" class="quality" hidden>
       <div class="q-score"><span id="qScore"></span><span id="qScoreNote" class="muted"></span></div>
       <ul id="qList"></ul>

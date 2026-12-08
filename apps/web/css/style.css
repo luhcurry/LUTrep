@@ -108,7 +108,7 @@ a.chip:hover { color: var(--link); }
   footer { grid-area: foot; position: static; border-left: 1px solid var(--line); padding: 14px 20px; }
   .drop { min-height: 150px; }
   .drop img { max-height: 150px; }
-  #stage { aspect-ratio: auto; height: clamp(300px, calc(100vh - 390px), calc((min(100vw, 1800px) - 450px) * 0.5625)); }
+  #stage { aspect-ratio: auto; height: clamp(300px, calc(100vh - 470px), calc((min(100vw, 1800px) - 470px) * 0.5625)); }
 }
 
 .links { display: flex; gap: 6px; align-items: center; }
@@ -158,3 +158,117 @@ details.group .field { margin-top: 8px; }
 .quality li.warn { color: var(--text); } .quality li.warn::before { background: var(--err); }
 .quality li.info::before { background: var(--accent); }
 .quality li.ok::before { background: var(--ok); }
+
+/* ================================================================== 1.4.1 look: "Pro, modern glow"
+   Neutral greys so the footage is the most colourful thing on screen; colour comes from glows:
+   amber for actions, teal for choices, teal→orange for sliders in use. A slow, dark gradient drifts
+   behind frosted panels, but never behind the preview (it sits on neutral grey so it can't bias your eye). */
+:root {
+  --bg: #161616; --panel: #1d1d1d; --line: #2e2e2e; --text: #e8e8e8; --muted: #a0a0a0;
+  --raised: #262626; --raised-2: #333333; --hover-line: #4a4a4a; --drop-line: #3a3a3a; --drop-hover: #221f1a; --stage: #0d0d0d;
+  --teal: #3aa6b9; --teal-2: #5cc3d4; --on-teal: #04161a; --link: #e9b25e;
+  --glass: rgba(24, 24, 24, .62); --card: rgba(29, 29, 29, .55); --surround: #1b1b1b;
+  --glow-a: rgba(233, 162, 59, .55); --glow-a2: rgba(233, 162, 59, .22); --glow-t: rgba(58, 166, 185, .55); --glow-t2: rgba(58, 166, 185, .22);
+  --flow-1: rgba(58, 166, 185, .20); --flow-2: rgba(233, 162, 59, .16); --flow-3: rgba(110, 90, 190, .12);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ededed; --panel: #fafafa; --line: #d6d6d6; --text: #1c1c1c; --muted: #5c5c5c;
+  --raised: #e4e4e4; --raised-2: #d8d8d8; --hover-line: #b8b8b8; --drop-line: #c4c4c4; --drop-hover: #fbf3e6; --stage: #dedede;
+  --teal: #23899b; --teal-2: #2b9cb0; --on-teal: #ffffff; --link: #9a5a08;
+  --glass: rgba(250, 250, 250, .7); --card: rgba(255, 255, 255, .6); --surround: #e4e4e4;
+  --glow-a: rgba(227, 154, 47, .5); --glow-a2: rgba(227, 154, 47, .18); --glow-t: rgba(35, 137, 155, .45); --glow-t2: rgba(35, 137, 155, .16);
+  --flow-1: rgba(58, 166, 185, .16); --flow-2: rgba(233, 162, 59, .14); --flow-3: rgba(110, 90, 190, .08);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --bg: #ededed; --panel: #fafafa; --line: #d6d6d6; --text: #1c1c1c; --muted: #5c5c5c;
+    --raised: #e4e4e4; --raised-2: #d8d8d8; --hover-line: #b8b8b8; --drop-line: #c4c4c4; --drop-hover: #fbf3e6; --stage: #dedede;
+    --teal: #23899b; --teal-2: #2b9cb0; --on-teal: #ffffff; --link: #9a5a08;
+    --glass: rgba(250, 250, 250, .7); --card: rgba(255, 255, 255, .6); --surround: #e4e4e4;
+    --glow-a: rgba(227, 154, 47, .5); --glow-a2: rgba(227, 154, 47, .18); --glow-t: rgba(35, 137, 155, .45); --glow-t2: rgba(35, 137, 155, .16);
+    --flow-1: rgba(58, 166, 185, .16); --flow-2: rgba(233, 162, 59, .14); --flow-3: rgba(110, 90, 190, .08);
+  }
+}
+
+/* the flowing background */
+body { position: relative; isolation: isolate; }
+.flow { position: fixed; inset: -25%; z-index: -1; pointer-events: none; filter: blur(48px);
+  background: radial-gradient(38% 46% at 18% 28%, var(--flow-1), transparent 70%), radial-gradient(34% 42% at 82% 72%, var(--flow-2), transparent 70%), radial-gradient(28% 36% at 62% 18%, var(--flow-3), transparent 70%);
+  animation: lutrep-drift 26s ease-in-out infinite; will-change: transform; }
+@keyframes lutrep-drift { 0% { transform: translate(0, 0) rotate(0) scale(1); } 50% { transform: translate(-5%, 4%) rotate(8deg) scale(1.12); } 100% { transform: translate(0, 0) rotate(0) scale(1); } }
+body.dragging .flow, body.busy .flow { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .flow { animation: none; } * { transition-duration: 0s !important; } }
+body { background: var(--bg); }
+header, .side, footer { background: var(--glass); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+main .step { background: var(--card); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1px solid color-mix(in srgb, var(--text) 7%, transparent); border-radius: 14px; padding: 2px 14px 14px; margin-top: 12px; }
+.preview { background: var(--surround); border: 1px solid var(--line); border-radius: 16px; padding: 10px; }
+h2 .n { background: var(--raised-2); color: var(--text); }
+
+/* buttons: fill with colour and glow; press in on click */
+button, .button, .ref-tile, .ref-add, .drop, select { transition: background-color .15s ease, color .15s ease, box-shadow .2s ease, border-color .15s ease, transform .08s ease; }
+.primary { background: var(--accent); color: var(--on-accent); box-shadow: 0 0 20px var(--glow-a2); }
+.primary:hover:not(:disabled), .secondary:hover:not(:disabled), .chip.update:hover {
+  background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 0 18px var(--glow-a), 0 0 42px var(--glow-a2); }
+.primary:active:not(:disabled), .secondary:active:not(:disabled) { background: var(--accent-2); transform: scale(.97); box-shadow: 0 0 26px var(--glow-a), 0 0 60px var(--glow-a2); }
+.seg button:hover:not(.active), .tab:hover:not(.active), .ref-tile .w:hover {
+  background: var(--teal); color: var(--on-teal); box-shadow: 0 0 16px var(--glow-t), 0 0 36px var(--glow-t2); }
+.seg button:active, .tab:active, .ref-tile .w:active { transform: scale(.96); background: var(--teal-2); color: var(--on-teal); }
+.seg button.active, .tab.active { background: var(--raised-2); color: var(--text); box-shadow: none; }
+button:focus-visible, .button:focus-visible, select:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent), 0 0 18px var(--glow-a); }
+.link { transition: color .15s ease, text-shadow .2s ease; } .link:hover { color: var(--accent); text-shadow: 0 0 12px var(--glow-a); }
+.ref-tile:hover, .ref-tile:focus-visible { border-color: var(--teal); box-shadow: 0 0 16px var(--glow-t2), 0 0 0 1px var(--teal); outline: none; }
+.ref-tile.active { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal), 0 0 14px var(--glow-t2); }
+.drop:hover, .drop:focus, .drop.over, .ref-add:hover, .ref-add:focus, .ref-add.over { box-shadow: 0 0 18px var(--glow-a2); }
+select:hover { border-color: var(--hover-line); }
+
+/* busy and done states, used while an action runs */
+.busy { position: relative; color: transparent !important; pointer-events: none; }
+.busy::after { content: ''; position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid currentColor; border-color: var(--on-accent) var(--on-accent) transparent transparent; animation: lutrep-spin .7s linear infinite; }
+.secondary.busy::after { border-color: var(--text) var(--text) transparent transparent; }
+@keyframes lutrep-spin { to { transform: rotate(360deg); } }
+.done { box-shadow: 0 0 0 2px var(--ok), 0 0 20px color-mix(in srgb, var(--ok) 45%, transparent) !important; }
+
+/* sliders: plain grey at rest; teal→orange and glowing while hovered, focused or dragged */
+.slider input[type="range"] { -webkit-appearance: none; appearance: none; height: 6px; margin: 7px 0; border-radius: 99px; outline: none; cursor: pointer; accent-color: auto;
+  background: linear-gradient(var(--muted), var(--muted)) 0 / var(--p, 50%) 100% no-repeat, var(--raised-2); transition: box-shadow .2s ease; }
+.slider input[type="range"]:hover, .slider input[type="range"]:focus-visible, .slider input[type="range"]:active {
+  background: linear-gradient(90deg, var(--teal), var(--accent)) 0 / var(--p, 50%) 100% no-repeat, var(--raised-2); box-shadow: 0 0 12px var(--glow-t), 0 0 24px var(--glow-a2); }
+.slider input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid var(--muted); transition: box-shadow .15s ease, transform .1s ease, border-color .15s ease; }
+.slider input[type="range"]:hover::-webkit-slider-thumb, .slider input[type="range"]:focus-visible::-webkit-slider-thumb { border-color: var(--accent); box-shadow: 0 0 0 5px var(--glow-a2), 0 0 16px var(--glow-a); }
+.slider input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.18); border-color: var(--teal); box-shadow: 0 0 0 7px var(--glow-t2), 0 0 24px var(--glow-a); }
+.slider input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); }
+.slider.changed output { color: var(--accent); }
+
+/* folding groups open and close smoothly (where the browser supports it) */
+:root { interpolate-size: allow-keywords; }
+details.group::details-content { height: 0; overflow: clip; transition: height .25s ease, content-visibility .25s allow-discrete; }
+details.group[open]::details-content { height: auto; }
+details.group > summary { list-style: none; display: flex; align-items: center; gap: 6px; }
+details.group > summary::-webkit-details-marker { display: none; }
+details.group > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor; transform: rotate(-45deg); transition: transform .2s ease; margin: 0 3px 0 1px; }
+details.group[open] > summary::before { transform: rotate(45deg); }
+
+/* Apply / Undo: the preview holds until you apply */
+.apply-bar { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 9px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); transition: background-color .2s ease, border-color .2s ease; }
+.apply-bar.pending { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.apply-bar .ab-text { flex: 1; display: flex; flex-direction: column; gap: 1px; font-size: 12px; min-width: 0; }
+.apply-bar .ab-text span { color: var(--muted); font-size: 11px; }
+.apply-bar button { padding: 6px 11px; font-size: 12px; }
+
+/* hold to compare */
+#holdBtn { position: absolute; left: 12px; bottom: 12px; z-index: 2; display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: #f0f0f0; background: rgba(20, 20, 22, .72); border: 1px solid rgba(255, 255, 255, .18); border-radius: 99px; padding: 7px 13px; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); user-select: none; touch-action: none; }
+#holdBtn kbd { font: inherit; font-weight: 400; font-size: 11px; color: #bbb; border: 1px solid rgba(255, 255, 255, .25); border-radius: 4px; padding: 0 5px; }
+#holdBtn:hover { background: var(--teal); color: var(--on-teal); border-color: var(--teal); box-shadow: 0 0 16px var(--glow-t); }
+#holdBtn.on { background: var(--teal-2); color: var(--on-teal); transform: scale(.97); }
+#holdBadge { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2; font-size: 11px; font-weight: 600; background: rgba(0, 0, 0, .6); color: #fff; padding: 3px 10px; border-radius: 99px; }
+#canvas { transition: opacity .15s ease; }
+
+/* toasts */
+#toasts { position: fixed; right: 20px; bottom: 20px; z-index: 50; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+.toast { pointer-events: auto; max-width: 360px; display: flex; gap: 8px; align-items: flex-start; background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); animation: lutrep-toast-in .22s ease; }
+.toast.ok::before, .toast.err::before { content: ''; flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+.toast.err::before { background: var(--err); box-shadow: 0 0 10px var(--err); }
+.toast.out { opacity: 0; transform: translateY(6px); transition: opacity .2s ease, transform .2s ease; }
+@keyframes lutrep-toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (min-width: 1100px) { #toasts { right: 420px; } }

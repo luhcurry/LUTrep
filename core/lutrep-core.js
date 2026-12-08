@@ -1158,7 +1158,7 @@
   }
 
   const api = {
-    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.4.0', LUT_SIZES: [33, 65],
+    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.4.1', LUT_SIZES: [33, 65],
     listProfiles, makeConverter, fit, buildGrade, bakeLut, repairMonotone, lutQuality, matchScore, bakeConversionLut, toCube, identityLut,
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,

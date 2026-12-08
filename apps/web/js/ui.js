@@ -12,13 +12,15 @@
   };
 
   const state = {
-    settings: Object.assign({}, CC.DEFAULTS, { exposure: 0 }),
+    settings: Object.assign({}, CC.DEFAULTS, { exposure: 0 }), // what the preview and exports use
+    draft: null, undo: null, holding: false, // draft: slider values not applied yet; undo: settings before the last Apply
     refs: [], refMode: 'single', refView: 0, // refs: [{img, url, name, weight}]
     frame: null, model: null, lut: null, lutSize: 33,
     before: null, after: null, view: 'split', split: 0.5,
     display: 'rec709', frameBlob: null, frameName: 'photo',
     raw: null, // {camera, width, height, autoEv} when the photo is a camera RAW file
   };
+  state.draft = Object.assign({}, state.settings);
   const inputProfile = () => (state.raw ? 'raw' : sel.value);
 
   // ------------------------------------------------------------ setup
@@ -35,8 +37,15 @@
     const input = wrap.querySelector('input'), out = wrap.querySelector('output');
     Object.assign(input, { min: def.min, max: def.max, step: def.step, value: state.settings[def.key] });
     if (def.ends) { const s = wrap.querySelectorAll('.ends span'); s[0].textContent = def.ends[0]; s[1].textContent = def.ends[1]; }
-    const show = () => { out.textContent = def.fmt(+input.value); };
-    input.addEventListener('input', () => { state.settings[def.key] = +input.value; show(); def.refit ? schedule(refit) : schedule(rebuild); });
+    const show = () => {
+      out.textContent = def.fmt(+input.value);
+      input.style.setProperty('--p', ((+input.value - def.min) / (def.max - def.min) * 100) + '%');
+      wrap.classList.toggle('changed', +input.value !== state.settings[def.key]);
+    };
+    input.addEventListener('input', () => { state.draft[def.key] = +input.value; show(); updateApplyBar(); });
+    input.addEventListener('pointerdown', () => document.body.classList.add('dragging'));
+    input.addEventListener('pointerup', () => document.body.classList.remove('dragging'));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyChanges(); });
     def.input = input; def.show = show; show();
     parent.appendChild(wrap);
   }
@@ -56,21 +65,54 @@
   const engSel = $('engine');
   engSel.value = store.get('engine', 'new') === 'classic' ? 'classic' : 'new';
   state.settings.engine = engSel.value;
-  engSel.addEventListener('change', () => { state.settings.engine = engSel.value; store.set('engine', engSel.value); rebuild(); });
+  engSel.addEventListener('change', () => { state.settings.engine = engSel.value; state.draft.engine = engSel.value; store.set('engine', engSel.value); rebuild(); });
   const sizeSel = $('lutSize');
   sizeSel.value = store.get('lutSize', '33') === '65' ? '65' : '33';
   state.lutSize = +sizeSel.value;
   sizeSel.addEventListener('change', () => { state.lutSize = +sizeSel.value; store.set('lutSize', sizeSel.value); });
-  $('resetBtn').addEventListener('click', () => {
-    Object.assign(state.settings, CC.DEFAULTS, { exposure: state.raw ? state.raw.autoEv : 0, engine: state.settings.engine });
-    ALL.forEach((d) => { d.input.value = state.settings[d.key]; d.show(); });
-    refit();
+  $('resetBtn').addEventListener('click', () => { // a reset is a change like any other: Apply makes it live
+    Object.assign(state.draft, CC.DEFAULTS, { exposure: state.raw ? state.raw.autoEv : 0, engine: state.settings.engine });
+    syncSliders(); updateApplyBar();
   });
-  function setSlider(key, value) {
+  function syncSliders() { ALL.forEach((d) => { if (d.input) { d.input.value = state.draft[d.key]; d.show(); } }); }
+  function setSlider(key, value) { // set by LUTrep itself (e.g. RAW auto-exposure): applies straight away
     const d = ALL.find((x) => x.key === key);
-    state.settings[key] = value;
+    state.settings[key] = value; state.draft[key] = value;
     if (d && d.input) { d.input.value = value; d.show(); }
+    updateApplyBar();
   }
+  // ------------------------------------------------------------ Apply / Undo
+  const SLIDER_KEYS = ALL.map((d) => d.key);
+  const pendingKeys = () => SLIDER_KEYS.filter((k) => state.draft[k] !== state.settings[k]);
+  function updateApplyBar() {
+    const n = pendingKeys().length, bar = $('applyBar');
+    bar.classList.toggle('pending', n > 0);
+    $('abTitle').textContent = n ? n + (n === 1 ? ' change' : ' changes') + ' not applied' : 'Preview up to date';
+    $('abNote').textContent = n ? 'The preview holds until you apply' : (state.undo ? 'Undo goes back to your previous settings' : 'Move a slider, then Apply');
+    $('applyChanges').disabled = n === 0;
+    $('undoBtn').disabled = !state.undo;
+  }
+  function commit(next) {
+    const needsRefit = ALL.some((d) => d.refit && next[d.key] !== state.settings[d.key]);
+    Object.assign(state.settings, next);
+    state.draft = Object.assign({}, state.settings);
+    syncSliders(); updateApplyBar();
+    needsRefit ? refit() : rebuild();
+  }
+  function applyChanges() {
+    if (!pendingKeys().length) return;
+    state.undo = Object.assign({}, state.settings);
+    commit(state.draft);
+    pulse($('applyChanges'));
+  }
+  $('applyChanges').addEventListener('click', applyChanges);
+  $('undoBtn').addEventListener('click', () => {
+    if (!state.undo) return;
+    const back = state.undo; state.undo = null;
+    commit(back);
+    toast('Back to your previous settings.', 'ok');
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); applyChanges(); } });
   function updateExposureSlider() {
     const d = ALL.find((x) => x.key === 'exposure');
     if (!d || !d.input) return;
@@ -421,6 +463,13 @@
   }
   function draw() {
     const v = state.view;
+    const holdable = !!state.after && v !== 'ref';
+    $('holdBtn').hidden = !holdable; $('holdBadge').hidden = !(holdable && state.holding);
+    if (holdable && state.holding) { // the footage without the grade, full frame
+      divider.hidden = true; $('empty').hidden = true;
+      const { width: w, height: h } = state.frame; canvas.width = w; canvas.height = h;
+      putPixels(state.before, w, h, 0, w); return;
+    }
     const ref = state.refs[state.refMode === 'multi' ? state.refView : 0];
     $('empty').hidden = !!(v === 'ref' ? ref : state.after);
     divider.hidden = !(v === 'split' && state.after);
@@ -451,6 +500,16 @@
     draw();
   }
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setView(t.dataset.view)));
+  function hold(on) { if (state.holding === on) return; state.holding = on; $('holdBtn').classList.toggle('on', on); draw(); }
+  const hb = $('holdBtn');
+  hb.addEventListener('pointerdown', (e) => { hb.setPointerCapture(e.pointerId); hold(true); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((ev) => hb.addEventListener(ev, () => hold(false)));
+  hb.addEventListener('keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); hold(true); } });
+  hb.addEventListener('keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') hold(false); });
+  const typing = (el) => el && (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && el.type !== 'range' || el.isContentEditable);
+  document.addEventListener('keydown', (e) => { if ((e.key === 'b' || e.key === 'B') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(document.activeElement)) hold(true); });
+  document.addEventListener('keyup', (e) => { if (e.key === 'b' || e.key === 'B') hold(false); });
+  window.addEventListener('blur', () => hold(false));
   let dragging = false;
   divider.addEventListener('pointerdown', (e) => { dragging = true; divider.setPointerCapture(e.pointerId); });
   divider.addEventListener('pointerup', () => { dragging = false; });
@@ -469,7 +528,24 @@
     $('photoBtn').disabled = !(ready && state.frameBlob);
     $('xmpBtn').disabled = !ready;
   }
-  function msg(text, kind) { const m = $('msg'); m.textContent = text; m.className = 'small ' + (kind || 'muted'); }
+  function msg(text, kind) {
+    const m = $('msg');
+    if (text && kind === 'ok') { m.textContent = ''; toast(text, kind); return; } // successes pop up and fade
+    m.textContent = text; m.className = 'small ' + (kind || 'muted');
+    if (text && kind === 'err') toast(text, kind);
+  }
+  function toast(text, kind) {
+    const t = document.createElement('div'); t.className = 'toast ' + (kind || ''); t.textContent = text;
+    $('toasts').appendChild(t);
+    while ($('toasts').children.length > 3) $('toasts').firstChild.remove();
+    setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 250); }, kind === 'err' ? 7000 : 4000);
+  }
+  function pulse(btn) { if (!btn) return; btn.classList.add('done'); setTimeout(() => btn.classList.remove('done'), 900); }
+  async function busy(btn, fn) { // spinner while it runs, a green flash when it worked
+    btn.classList.add('busy'); document.body.classList.add('busy');
+    try { const ok = await fn(); if (ok !== false) pulse(btn); }
+    finally { btn.classList.remove('busy'); document.body.classList.remove('busy'); }
+  }
   function cubeText() {
     // For RAW photos, export a LUT for ordinary sRGB images (what photo editors apply LUTs to), not LUTrep's internal RAW encoding.
     const size = state.lutSize || 33;
@@ -483,13 +559,14 @@
     a.download = name + '.cube'; document.body.appendChild(a); a.click(); a.remove();
   }
 
-  $('applyBtn').addEventListener('click', async () => {
-    if (!state.lut) return;
-    if (!host) { download(cubeText(), 'LUTrep_' + refName() + (state.display === 'srgb' ? '_sRGB' : '')); msg(state.display === 'srgb' ? 'LUT downloaded. The step-by-step guides show how to load it in your photo editor.' : 'LUT downloaded — load it on a node in your editor.', 'ok'); return; }
-    msg('Applying…');
+  $('applyBtn').addEventListener('click', () => busy($('applyBtn'), async () => {
+    if (!state.lut) return false;
+    await new Promise((r) => setTimeout(r, 30)); // let the spinner paint before baking
+    if (!host) { download(cubeText(), 'LUTrep_' + refName() + (state.display === 'srgb' ? '_sRGB' : '')); msg(state.display === 'srgb' ? 'LUT downloaded. The step-by-step guides show how to load it in your photo editor.' : 'LUT downloaded — load it on a node in your editor.', 'ok'); return true; }
     const r = await host.applyLut(cubeText(), refName());
     msg(r.ok ? `Grade applied to node 1 of “${r.clip}”.` : r.error, r.ok ? 'ok' : 'err');
-  });
+    return r.ok;
+  }));
   $('xmpBtn').addEventListener('click', async () => {
     if (!state.model) return;
     try {
@@ -500,12 +577,13 @@
       msg('Lightroom profile saved. In Lightroom Classic: Develop → Profile Browser → + → Import Profiles. It appears under “LUTrep”, with an Amount slider.', 'ok');
     } catch (e) { msg('Could not create the Lightroom profile: ' + e.message, 'err'); }
   });
-  $('exportBtn').addEventListener('click', async () => {
-    if (!state.lut) return;
-    if (!host) { download(cubeText(), 'LUTrep_' + refName()); return; }
+  $('exportBtn').addEventListener('click', () => busy($('exportBtn'), async () => {
+    if (!state.lut) return false;
+    if (!host) { download(cubeText(), 'LUTrep_' + refName()); return true; }
     const r = await host.saveCube(cubeText(), 'LUTrep_' + refName());
     if (r.ok) msg('Saved ' + r.file, 'ok'); else if (!r.canceled) msg(r.error, 'err');
-  });
+    return r.ok;
+  }));
 
   // ------------------------------------------------------------ Resolve
   if (host) {
@@ -524,14 +602,14 @@
     $('status').hidden = false;
     $('grabBtn').hidden = false;
     $('applyBtn').textContent = 'Create grade';
-    $('grabBtn').addEventListener('click', async () => {
-      msg('Grabbing frame from Resolve…');
+    $('grabBtn').addEventListener('click', () => busy($('grabBtn'), async () => {
       const r = await host.grabFrame();
-      if (!r.ok) { msg(r.error, 'err'); return; }
+      if (!r.ok) { msg(r.error, 'err'); return false; }
       const bytes = Uint8Array.from(atob(r.png), (c) => c.charCodeAt(0));
       await setFrame(new Blob([bytes], { type: 'image/png' }), 'Frame from “' + r.clip + '”');
       msg(r.hadOtherLut ? 'Note: node 1 already had a LUT. “Create grade” will replace it — add a node first if you want to keep it.' : '', r.hadOtherLut ? 'err' : 'muted');
-    });
+      return true;
+    }));
     const poll = async () => {
       const s = await host.status(); const c = $('status');
       c.className = 'chip ' + (s.ok ? 'ok' : 'err');
@@ -544,7 +622,7 @@
     $('exportBtn').hidden = true;
   }
   state.refMode = store.get('refMode', 'single') === 'multi' ? 'multi' : 'single';
-  renderRefs(); updateExposureSlider();
+  renderRefs(); updateExposureSlider(); updateApplyBar();
   const ver = $('verLink'); if (ver && CC.VERSION) ver.textContent = 'v' + CC.VERSION + ' · What\'s new';
 
   // start in the mode from the link (#photo) or the last one used

@@ -1,5 +1,5 @@
 /* UXP supports a subset of CSS: flexbox yes, grid no. Keep this simple. */
-body { margin: 0; padding: 10px 12px 16px; background: #232323; color: #e6e6e6; font-size: 12px; font-family: sans-serif; }
+body { margin: 0; padding: 10px 12px 16px; background: #1d1d1d; color: #e8e8e8; font-size: 12px; font-family: sans-serif; }
 .hidden { display: none; }
 .top { display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding-bottom: 8px; border-bottom: 1px solid #3a3a3a; }
 .brand { display: flex; flex-direction: row; align-items: center; font-size: 14px; font-weight: bold; }
@@ -9,7 +9,7 @@ body { margin: 0; padding: 10px 12px 16px; background: #232323; color: #e6e6e6; 
 .chip.err { color: #f08a87; }
 .section { margin-top: 12px; }
 .h { display: flex; flex-direction: row; align-items: center; font-size: 11px; font-weight: bold; color: #aaa; text-transform: uppercase; margin-bottom: 6px; }
-.n { width: 16px; height: 16px; border-radius: 8px; background: #e9a23b; color: #1a1408; text-align: center; font-size: 10px; margin-right: 6px; line-height: 16px; }
+.n { width: 16px; height: 16px; border-radius: 8px; background: #3a3a3a; color: #e8e8e8; text-align: center; font-size: 10px; margin-right: 6px; line-height: 16px; }
 .row { display: flex; flex-direction: row; align-items: center; }
 .gap > * { margin-right: 6px; }
 .grow { flex: 1; }
@@ -58,3 +58,24 @@ button:disabled { opacity: 0.4; }
 .qitem.warn { color: #f08a87; }
 .qitem.info { color: #e9a23b; }
 .qitem.ok { color: #7bd39b; }
+
+/* 1.4.1 look: neutral greys; buttons fill amber on hover, choices fill teal. (UXP draws no glows or animations.) */
+button { background: #2b2b2b; border-color: #3a3a3a; color: #e8e8e8; }
+button:hover { background: #e9a23b; border-color: #e9a23b; color: #1a1408; }
+button:active { background: #f6bb5f; border-color: #f6bb5f; color: #1a1408; }
+button.primary:hover { background: #f4b65a; border-color: #f4b65a; }
+button:disabled:hover { background: #2b2b2b; border-color: #3a3a3a; color: #e8e8e8; }
+button.primary:disabled:hover { background: #e9a23b; border-color: #e9a23b; color: #1a1408; }
+.tab:hover, .segb:hover, .refrow button:hover, .hold:hover { background: #3aa6b9; border-color: #3aa6b9; color: #04161a; }
+.tab:active, .segb:active, .hold:active, .hold.on { background: #5cc3d4; border-color: #5cc3d4; color: #04161a; }
+.tab.active, .segb.active { background: #333333; color: #f1f1f1; }
+button.link:hover, .grp:hover { background: transparent; border-color: transparent; color: #f6bb5f; }
+.stage { background: #0d0d0d; }
+.hold { margin-top: 6px; width: 100%; background: #262626; border-color: #3a3a3a; }
+.applybar { display: flex; flex-direction: row; align-items: center; margin-top: 10px; padding: 7px 8px; border-radius: 6px; border: 1px solid #333; background: #232323; }
+.applybar.pending { border-color: #8a6326; background: #2a241b; }
+.applybar button { margin-left: 6px; padding: 4px 9px; }
+.abtitle { font-weight: bold; }
+button.done, button.done:hover { background: #2f6b46; border-color: #7bd39b; color: #e8ffe8; }
+.quality { background: #232323; border-color: #333; }
+.changed { color: #e9a23b; }
