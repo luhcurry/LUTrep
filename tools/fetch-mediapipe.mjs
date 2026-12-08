@@ -11,6 +11,8 @@ export const MEDIAPIPE_VERSION = '1.3.0';
 const TARBALL = `https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-${MEDIAPIPE_VERSION}.tgz`;
 const INTEGRITY = 'sha512-o6WLaHNBATRfbPJxK/gtsE8qpl4FWyyXNnDBERwRWymZ7Ep+/IcDdvj9hq0OYxotTgW1g8c2HCPRJwkFRVD1qA==';
 export const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
+// If Google updates the model behind this URL the build stops here; check the new model, then update the hash.
+const MODEL_SHA256 = 'c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0';
 const FILES = ['vision_bundle.mjs', 'LICENSE', 'wasm/vision_wasm_internal.js', 'wasm/vision_wasm_internal.wasm'];
 
 /** Returns the folder holding the files (ready to copy to vendor/mediapipe), or throws with the reason. */
@@ -34,9 +36,9 @@ export async function fetchMediapipe(root) {
     const res = await fetch(MODEL_URL);
     if (!res.ok) throw new Error(`model download failed (HTTP ${res.status})`);
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 4e6 || buf.length > 64e6) throw new Error(`model download looks wrong (${buf.length} bytes)`);
+    const sha = createHash('sha256').update(buf).digest('hex');
+    if (sha !== MODEL_SHA256) throw new Error(`model download does not match its pinned hash (got ${sha})`);
     writeFileSync(model, buf);
-    console.log('  people-detection model sha256', createHash('sha256').update(buf).digest('hex'));
   }
   if (statSync(model).size < 4e6) throw new Error('model file is incomplete');
   return out;
