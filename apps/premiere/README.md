@@ -21,7 +21,7 @@ Open the panel from **Window → UXP Plugins → LUTrep** (in some versions it's
 
 1. **Reference:** choose a screenshot of the look you want (PNG or JPEG). Switch to **Multi** to combine 2–6 stills that share the look.
 2. **Footage:** move the playhead over your clip and click **Grab frame at playhead**. Pick your camera's log profile, or *Rec.709 / phone* for normal footage, or if Premiere already converts your log footage.
-3. Adjust the sliders while you watch the After / Before preview.
+3. Adjust the sliders, then click **Apply** to update the After / Before preview (**Undo** goes back one step). Hold **Hold to compare** to see the footage without the grade.
 4. Select the clip(s) in the timeline and click **Apply look**.
 
 ### What "Apply look" does

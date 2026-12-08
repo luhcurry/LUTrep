@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.1
+
+### Changed
+- **New look across the web version and both panels.** Neutral greys, so your footage is the most colourful thing on screen, with colour where you interact:
+  - Buttons fill with amber and glow when you hover, and press in when you click. Choices (Single/Multi, Video/Photo, the preview tabs) fill with teal.
+  - Sliders turn teal-to-orange and glow while you hover, select or drag them.
+  - A slow, dark gradient drifts behind frosted panels in the web version and Resolve. It never sits behind the preview, which stays on neutral grey so it can't affect how you judge colour. It stops for anyone whose computer is set to reduce motion, and pauses while you drag.
+  - Light and dark mode both get the new look.
+- **The preview now waits for Apply.** Moving sliders no longer redraws the preview each time: the bar under the sliders shows how many changes are waiting, and **Apply** (or Ctrl/⌘+Enter in the web version and Resolve) updates the preview and the LUT. **Undo** goes back to the settings from before your last Apply. Reset also waits for Apply.
+
+### New
+- **Hold to compare.** Hold the button on the preview to see your footage without the grade, and let go to see it again. In the web version and Resolve you can also hold the **B** key. (Premiere uses B for its Ripple Edit tool, so the Premiere panel has the button only.)
+- **Buttons show what's happening:** a spinner (or "Applying…" in Premiere) while an action runs, then a quick green flash when it worked.
+- **Pop-up messages** in the web version and Resolve for things like "LUT downloaded" or "Grade applied", which fade after a few seconds. Errors stay in view.
+- Folding groups (Match, Tone, Colour, Output) open and close smoothly in browsers that support it.
+
+### Note
+- Premiere's panel system draws a simpler version of the look: colour fills on hover and press, but no glows, animations or moving background.
+
 ## 1.4.0
 
 ### New

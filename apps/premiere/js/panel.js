@@ -7,6 +7,7 @@
 
   const state = {
     settings: Object.assign({}, GL.DEFAULTS, { exposure: 0 }),
+    draft: null, undo: null, holding: false, // draft: slider values not applied yet; undo: settings before the last Apply
     refs: [], refMode: 'single', refView: 0, // refs: [{img, thumb, name, weight}]
     frame: null, model: null, lut: null, lutSize: 33,
     views: { before: null, after: null, ref: null }, view: 'after',
@@ -17,6 +18,13 @@
   };
 
   function msg(text, kind) { const m = $('msg'); m.textContent = text || ''; m.className = 'small ' + (kind || 'muted'); }
+  function flash(btn) { btn.classList.add('done'); setTimeout(() => btn.classList.remove('done'), 900); }
+  async function busy(btn, label, fn) { // a "working" label while it runs, a green flash when it worked
+    const old = btn.textContent; btn.textContent = label; btn.disabled = true;
+    let ok = false;
+    try { ok = await fn(); } finally { btn.textContent = old; btn.disabled = false; if (typeof updateButtons === 'function') updateButtons(); }
+    if (ok) flash(btn);
+  }
   const show = (el, on) => { el.classList.toggle('hidden', !on); };
 
   // ------------------------------------------------------------ controls
@@ -25,11 +33,12 @@
   sel.value = 'rec709';
   function updateExposure() { // exposure only applies to log footage
     const d = defs.find((x) => x.def.key === 'exposure'); if (!d) return;
-    if (sel.value === 'rec709' && state.settings.exposure) { state.settings.exposure = 0; d.input.value = 0; d.update(); }
+    if (sel.value === 'rec709' && state.settings.exposure) { state.settings.exposure = 0; state.draft.exposure = 0; d.input.value = 0; d.update(); }
     show(d.input.parentNode, sel.value !== 'rec709');
   }
   sel.addEventListener('change', () => { updateExposure(); refit(); });
 
+  state.draft = Object.assign({}, state.settings);
   const defs = [];
   function makeSlider(def, parent) {
     const wrap = document.createElement('div'); wrap.className = 'slider';
@@ -46,8 +55,11 @@
       wrap.appendChild(ends);
     }
     if (def.tip) wrap.title = def.tip;
-    const d = { def, input, update: () => { out.textContent = GL.formatSlider(def, Number(input.value)); } };
-    const onChange = () => { state.settings[def.key] = Number(input.value); d.update(); schedule(def.refit ? refit : rebuild); };
+    const d = { def, input, update: () => {
+      out.textContent = GL.formatSlider(def, Number(input.value));
+      out.className = Number(input.value) !== state.settings[def.key] ? 'changed' : 'muted';
+    } };
+    const onChange = () => { state.draft[def.key] = Number(input.value); d.update(); updateApplyBar(); };
     input.addEventListener('input', onChange); input.addEventListener('change', onChange);
     d.update(); defs.push(d); parent.appendChild(wrap);
   }
@@ -68,16 +80,37 @@
   const engSel = $('engine');
   engSel.value = store.get('engine', 'new') === 'classic' ? 'classic' : 'new';
   state.settings.engine = engSel.value;
-  engSel.addEventListener('change', () => { state.settings.engine = engSel.value; store.set('engine', engSel.value); rebuild(); });
+  engSel.addEventListener('change', () => { state.settings.engine = engSel.value; state.draft.engine = engSel.value; store.set('engine', engSel.value); rebuild(); });
   const sizeSel = $('lutSize');
   sizeSel.value = store.get('lutSize', '33') === '65' ? '65' : '33';
   state.lutSize = Number(sizeSel.value);
   sizeSel.addEventListener('change', () => { state.lutSize = Number(sizeSel.value); store.set('lutSize', sizeSel.value); });
-  $('resetBtn').addEventListener('click', () => {
-    Object.assign(state.settings, GL.DEFAULTS, { exposure: 0, engine: state.settings.engine });
-    defs.forEach((d) => { d.input.value = state.settings[d.def.key]; d.update(); });
-    refit();
+  $('resetBtn').addEventListener('click', () => { // a reset waits for Apply like any other change
+    Object.assign(state.draft, GL.DEFAULTS, { exposure: 0, engine: state.settings.engine });
+    syncSliders(); updateApplyBar();
   });
+  // ------------------------------------------------------------ Apply / Undo (the preview holds until Apply)
+  function syncSliders() { defs.forEach((d) => { d.input.value = state.draft[d.def.key]; d.update(); }); }
+  const pendingKeys = () => defs.map((d) => d.def.key).filter((k) => state.draft[k] !== state.settings[k]);
+  function updateApplyBar() {
+    const n = pendingKeys().length;
+    $('applyBar').classList.toggle('pending', n > 0);
+    $('abTitle').textContent = n ? n + (n === 1 ? ' change' : ' changes') + ' not applied' : 'Preview up to date';
+    $('abNote').textContent = n ? 'The preview holds until you apply' : (state.undo ? 'Undo goes back to your previous settings' : 'Move a slider, then Apply');
+    $('applyChanges').disabled = n === 0; $('undoBtn').disabled = !state.undo;
+  }
+  function commit(next) {
+    const needsRefit = defs.some((d) => d.def.refit && next[d.def.key] !== state.settings[d.def.key]);
+    Object.assign(state.settings, next); state.draft = Object.assign({}, state.settings);
+    syncSliders(); updateApplyBar();
+    needsRefit ? refit() : rebuild();
+  }
+  $('applyChanges').addEventListener('click', () => {
+    if (!pendingKeys().length) return;
+    state.undo = Object.assign({}, state.settings);
+    commit(state.draft); flash($('applyChanges'));
+  });
+  $('undoBtn').addEventListener('click', () => { if (!state.undo) return; const back = state.undo; state.undo = null; commit(back); });
 
   let timer = null;
   function schedule(fn) { clearTimeout(timer); timer = setTimeout(fn, 120); }
@@ -139,13 +172,13 @@
       refit();
     } catch (e) { msg('Could not read the frame: ' + e.message, 'err'); }
   }
-  $('grabBtn').addEventListener('click', async () => {
-    msg('Exporting frame from Premiere…');
+  $('grabBtn').addEventListener('click', () => busy($('grabBtn'), 'Grabbing…', async () => {
     const r = await host.grabFrame();
-    if (!r.ok) { msg(r.error, 'err'); return; }
+    if (!r.ok) { msg(r.error, 'err'); return false; }
     msg('');
     await setFrame(r.bytes, 'Frame from “' + r.clip + '”');
-  });
+    return true;
+  }));
   $('frameBtn').addEventListener('click', async () => {
     const r = await host.pickImage();
     if (!r.ok) { if (!r.canceled) msg(r.error, 'err'); return; }
@@ -197,10 +230,15 @@
     if (state.view === 'ref' && ref && !state.views.ref) {
       const r = codec.downscale(ref.img, PREVIEW_MAX); state.views.ref = codec.toDataUrl(r.data, r.width, r.height);
     }
-    const src = state.views[state.view];
+    const holdable = !!state.views.after && state.view !== 'ref';
+    show($('holdBtn'), holdable);
+    const src = holdable && state.holding ? state.views.before : state.views[state.view];
     show($('preview'), !!src); show($('empty'), !src);
     if (src) $('preview').src = src;
   }
+  function hold(on) { if (state.holding === on) return; state.holding = on; $('holdBtn').classList.toggle('on', on); $('holdBtn').textContent = on ? 'Showing before…' : 'Hold to compare'; draw(); }
+  $('holdBtn').addEventListener('mousedown', () => hold(true));
+  ['mouseup', 'mouseleave'].forEach((ev) => $('holdBtn').addEventListener(ev, () => hold(false)));
   function setView(v) {
     state.view = v;
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.getAttribute('data-view') === v));
@@ -215,21 +253,22 @@
     return GL.toCube(lut, 'LUTrep - ' + refName() + (size !== 33 ? ' ' + size : ''));
   };
 
-  $('applyBtn').addEventListener('click', async () => {
-    if (!state.lut) return;
-    msg('Saving look…');
+  $('applyBtn').addEventListener('click', () => busy($('applyBtn'), 'Applying…', async () => {
+    if (!state.lut) return false;
     const r = await host.applyLut(cubeText(), refName(), { autoApply: $('autoApply').checked });
-    if (!r.ok) { msg(r.error, 'err'); return; }
-    if (r.applied > 0) { msg(`Added to ${r.applied} clip${r.applied > 1 ? 's' : ''} as a Lumetri Color effect. LUT saved to ${r.file}`, 'ok'); return; }
+    if (!r.ok) { msg(r.error, 'err'); return false; }
+    if (r.applied > 0) { msg(`Added to ${r.applied} clip${r.applied > 1 ? 's' : ''} as a Lumetri Color effect. LUT saved to ${r.file}`, 'ok'); return true; }
     msg('LUT saved (path copied to clipboard): ' + r.file +
       ' — In Lumetri Color → Creative → Look, choose Browse… and paste the path. After restarting Premiere it also appears in the Look list.' +
       (r.note ? ' (' + r.note + ')' : ''), 'ok');
-  });
-  $('exportBtn').addEventListener('click', async () => {
-    if (!state.lut) return;
+    return true;
+  }));
+  $('exportBtn').addEventListener('click', () => busy($('exportBtn'), 'Saving…', async () => {
+    if (!state.lut) return false;
     const r = await host.saveCube(cubeText(), 'LUTrep_' + refName());
     if (r.ok) msg('Saved ' + r.file, 'ok'); else if (!r.canceled) msg(r.error, 'err');
-  });
+    return r.ok;
+  }));
 
   // ------------------------------------------------------------ status
   async function poll() {
@@ -239,7 +278,7 @@
   }
   poll(); setInterval(poll, 5000);
   state.refMode = store.get('refMode', 'single') === 'multi' ? 'multi' : 'single';
-  renderRefs(); updateExposure(); updateButtons();
+  renderRefs(); updateExposure(); updateButtons(); updateApplyBar();
 
   // ------------------------------------------------------------ update check (once per session; sends nothing about you)
   (async () => {
