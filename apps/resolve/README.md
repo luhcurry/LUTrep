@@ -19,14 +19,15 @@ The installer copies `WorkflowIntegration.node` (Blackmagic's connector file) fr
 
 ## Use it
 
-1. **Reference:** drop, click to pick, or paste (Ctrl/⌘+V) a screenshot. Black letterbox bars are ignored automatically.
+1. **Reference:** drop, click to pick, or paste (Ctrl/⌘+V) a screenshot. Black letterbox bars are ignored automatically. Switch to **Multi** to combine 2–6 stills that share the look, for a more reliable match.
 2. **Footage:** pick your camera's log profile, or *Rec.709 / phone* for normal footage. Go to the Color page, put the playhead on your clip, then click **Grab current frame**.
-3. Check the before/after preview and adjust the sliders:
+3. Check the before/after preview and adjust the sliders (grouped into Match, Tone and Colour):
    - **Strength:** how much of the look to apply.
    - **Match type:** leave it toward *Different scene* (the usual case, like a film still on your footage). Slide it toward *Same scene* only when the reference shows the same place and light.
    - **Contrast & tone / Copy brightness:** lower *Copy brightness* when the reference is dark only because it's a night scene.
    - **Colour / Copy palette:** *Colour* copies the tint and split-toning. *Copy palette* pushes the reference's actual colours onto your shot.
-   - **Advanced:** saturation, skin protection, and exposure (for log footage).
+   - **Saturation, Skin protection, Exposure** (log footage only).
+   - **Output:** 33- or 65-point LUT. The quality report under the sliders warns about banding risk, hue jumps or clipping.
 4. Click **Create grade**. The LUT is applied to **node 1** of the current clip, and a copy is saved to `Documents/LUTrep LUTs`.
    **Export .cube** saves the LUT anywhere, for Premiere, CapCut, Final Cut, and so on.
 

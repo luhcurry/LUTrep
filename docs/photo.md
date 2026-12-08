@@ -6,7 +6,7 @@ LUTrep can copy the colour grade of any reference image onto your photos. You ca
 
 ## 1. Choose your photo
 
-**Camera RAW files open directly**: CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF and most other formats. LUTrep decodes them in your browser with [LibRaw](https://www.libraw.org/), using the camera's white balance, and sets a starting exposure automatically. You can change it under **Advanced → Exposure (RAW)**.
+**Camera RAW files open directly**: CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF and most other formats. LUTrep decodes them in your browser with [LibRaw](https://www.libraw.org/), using the camera's white balance, and sets a starting exposure automatically. You can change it under **Tone → Exposure (RAW)**.
 
 You can also use a photo exported from your editor. LUTrep works best on one that hasn't been styled yet: fix the exposure and white balance, but skip creative colour edits.
 
