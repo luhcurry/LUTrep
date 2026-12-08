@@ -264,3 +264,75 @@ test('Lightroom profile embeds the LUT exactly', async () => {
 test('Lightroom profiles refuse tables bigger than 32 points', async () => {
   await assert.rejects(GL.toAdobeProfile(GL.identityLut(33)), /2 to 32/);
 });
+
+// ---------- 1.3: several references, LUT repair, quality report, match score ----------
+test('several references: order does not matter and each still counts equally', () => {
+  const f = fixture('coffee'), a = look(fixture('astronaut')), b = look(fixture('chelsea'));
+  const L1 = GL.bakeLut(GL.fit(f, [a, b], {}), {}, 17), L2 = GL.bakeLut(GL.fit(f, [b, a], {}), {}, 17);
+  let md = 0; for (let i = 0; i < L1.data.length; i++) md = Math.max(md, Math.abs(L1.data[i] - L2.data[i]));
+  assert.ok(md < 0.02, 'max difference ' + md);
+  const m = GL.fit(f, [a, b], { weights: [1, 0] }), single = GL.fit(f, a, {});
+  assert.equal(m.refCount, 2);
+  assert.ok(Math.abs(m.summary.refMeanL - single.summary.refMeanL) < 0.01, 'weight 0 ignores the second still');
+});
+
+test('repairMonotone removes planted tone reversals with a minimal change', () => {
+  const lut = GL.identityLut(9);
+  const at = (r, g, b) => ((b * 9 + g) * 9 + r) * 3;
+  lut.data[at(4, 2, 2)] = 0.2; // red output drops at red=4 (should be 0.5)
+  const n = GL.repairMonotone(lut);
+  assert.ok(n > 0);
+  for (let r = 1; r < 9; r++) assert.ok(lut.data[at(r, 2, 2)] >= lut.data[at(r - 1, 2, 2)] - 1e-9);
+  assert.equal(lut.data[at(4, 5, 5)], 0.5, 'other lines untouched');
+});
+
+test('baked LUTs never reverse tones along their own channel', () => {
+  const m = GL.fit(fixture('coffee'), look(fixture('astronaut')), {});
+  const lut = GL.bakeLut(m, { strength: 1, palette: 1, saturation: 1.6 }, 33), S = 33, d = lut.data;
+  for (let c = 0; c < 3; c++) for (let u = 0; u < S; u++) for (let v = 0; v < S; v++) for (let i = 1; i < S; i++) {
+    const idx = (k) => (c === 0 ? (v * S * S + u * S + k) : c === 1 ? (v * S * S + k * S + u) : (k * S * S + v * S + u)) * 3 + c;
+    assert.ok(d[idx(i)] >= d[idx(i - 1)] - 1e-6);
+  }
+});
+
+test('65-point LUTs bake and agree with 33-point ones', () => {
+  const img = fixture('chelsea'), m = GL.fit(img, look(fixture('coffee')), {});
+  const a = GL.applyLutToImage(GL.bakeLut(m, {}, 33), img), b = GL.applyLutToImage(GL.bakeLut(m, {}, 65), img);
+  assert.ok(oklabDistance(a, b) < 0.6, String(oklabDistance(a, b)));
+  assert.ok(GL.LUT_SIZES.includes(65));
+});
+
+test('quality report: gentle look is clean, extreme look is flagged', () => {
+  const m = GL.fit(fixture('coffee'), look(fixture('astronaut')), {});
+  const q1 = GL.lutQuality(GL.bakeLut(m, {}, 33), m);
+  assert.ok(!q1.warnings.some((w) => w.level === 'warn'), JSON.stringify(q1.warnings));
+  const q2 = GL.lutQuality(GL.bakeLut(m, { strength: 1, palette: 1, tone: 1, saturation: 1.8, scene: 1 }, 33), m);
+  assert.ok(q2.warnings.some((w) => w.level === 'warn' || w.level === 'info'), JSON.stringify(q2));
+});
+
+test('match score: a same-scene match closes most of the gap', () => {
+  const src = fixture('astronaut'), m = GL.fit(src, look(src), {});
+  const s = GL.matchScore(m, GL.bakeLut(m, { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 }, 33));
+  assert.ok(s.closer > 0.6, JSON.stringify(s));
+  const none = GL.matchScore(m, GL.identityLut(17));
+  assert.ok(Math.abs(none.closer) < 0.05, 'identity closes nothing');
+});
+
+test('soft gamut: saturated colours stay in range and change smoothly', () => {
+  const g = GL.buildGrade(GL.fit(fixture('coffee'), look(fixture('astronaut')), {}), { saturation: 2, strength: 1 });
+  const o = [0, 0, 0]; let prev = null, maxJump = 0;
+  for (let k = 0; k <= 100; k++) { // walk from grey to pure red
+    const t = k / 100; g(0.5 + 0.5 * t, 0.5 - 0.5 * t, 0.5 - 0.5 * t, o);
+    for (const v of o) assert.ok(v >= 0 && v <= 1);
+    if (prev) maxJump = Math.max(maxJump, Math.abs(o[0] - prev[0]) + Math.abs(o[1] - prev[1]) + Math.abs(o[2] - prev[2]));
+    prev = [...o];
+  }
+  assert.ok(maxJump < 0.08, 'max step ' + maxJump);
+});
+
+test('slider groups list every slider exactly once', () => {
+  const all = [...GL.SLIDERS.main, ...GL.SLIDERS.advanced].map((d) => d.key).sort();
+  const grouped = GL.SLIDER_GROUPS.flatMap((g) => g.keys).sort();
+  assert.deepEqual(grouped, all);
+  for (const k of grouped) assert.ok(GL.sliderDef(k));
+});
