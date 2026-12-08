@@ -1,7 +1,7 @@
 name: Release
 # Runs when a release is published on GitHub (Releases → Draft a new release → tag e.g. v1.0.1 → Publish).
-# Builds the Resolve and Premiere packages plus the Mac and Windows installers, attaches them to that release, and adds the matching
-# CHANGELOG.md section as release notes (if the release description was left empty, or GitHub pre-filled it with
+# Builds the Resolve and Premiere packages plus the Mac and Windows installers, attaches them to that release, and adds the
+# New and Changed parts of the matching CHANGELOG.md section as release notes (if the release description was left empty, or GitHub pre-filled it with
 # the commit message).
 on:
   release:
@@ -41,7 +41,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="${TAG#v}"
-          awk -v v="$v" '/^## /{p=($2==v)} p && !/^## /' CHANGELOG.md > notes.md
+          # only the New and Changed parts of this version's section (not "Tried and left out", "Not yet" etc.)
+          awk -v v="$v" '/^## /{p=($2==v); next} p && /^### /{k=($0=="### New" || $0=="### Changed")} p && k' CHANGELOG.md > notes.md
           body=$(gh release view "$TAG" --json body -q .body)
           subject=$(git log -1 --format=%s HEAD) # the tagged commit (checked out above)
           first=$(printf '%s\n' "$body" | head -n 1 | sed 's/[[:space:]]*$//')
