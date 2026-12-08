@@ -19,10 +19,11 @@ Give LUTrep a screenshot of a look you like and a frame of your footage. It buil
 
 - Works with normal footage (phones, Rec.709), **camera RAW photos**, and **15 camera log profiles**: Sony S-Log3, Panasonic V-Log, Canon C-Log2/3, ARRI LogC3/4, Fujifilm F-Log/F-Log2, Nikon N-Log, Apple Log, DJI D-Log, Blackmagic Film Gen 5, RED Log3G10 and DaVinci Intermediate.
 - **Single or Multi reference.** Use one still, or combine 2–6 stills from the same film or photographer for a more reliable match.
+- **One LUT for a whole video.** Add frames from several shots and LUTrep builds one LUT that fits them all; click a frame to preview that shot. In the panels you can grab the frame at the playhead or let LUTrep pick frames across your timeline, skipping fades and titles. In the web version, add stills exported from your editor.
 - Shows a **quality report** with every grade: how much closer your colours got to the reference, plus warnings about banding risk, hue jumps or clipping.
 - Exports 33-point or 65-point `.cube` LUTs.
 - Ignores letterbox bars in film screenshots.
-- Protects skin tones so faces don't pick up strange colours.
+- Protects skin tones so faces don't pick up strange colours. In the web version and Resolve, **Detect people** finds the actual skin (with Google's MediaPipe model, on your device), so an orange wall isn't mistaken for skin, and *Focus on people* makes the match care more about the people than the background.
 - Runs locally. Your images never leave your computer.
 
 ## Which version do I need?
@@ -53,11 +54,12 @@ For photo editors, use **Photo mode**: its LUTs are built for sRGB images. It ca
 LUTrep has two engines. **New** (the default since 1.4) is described here; **Classic** (1.3 and earlier) is still available under *Output → Engine*.
 
 1. **Camera conversion.** Log footage is decoded with the manufacturer's published curve and gamut, then mapped to Rec.709 with a filmic tone curve.
-2. **References.** In Multi mode, each still is measured on its own and LUTrep keeps what they agree on: for every statistic (tone points, neutral tints, saturation) it takes the weighted median across the stills, so one odd still can't pull the look. A still whose look clearly differs from the rest is flagged.
-3. **Tone match** in the perceptual [Oklab](https://bottosson.github.io/posts/oklab/) colour space. With *Different scene*, LUTrep copies how far the reference's black point, white point and mid-tones sit from typical footage, not from your frame, so a dark night scene doesn't darken a daytime clip. With *Same scene*, it copies the reference's tones directly.
-4. **Colour match.** Shadows, mid-tones and highlights get the reference's tint and saturation. *Copy palette* adds a full colour transfer in two steps: a linear (Monge–Kantorovich) transfer per tonal zone, then **sliced optimal transport** for what a linear transfer can't do, such as moving greens to teal while leaving skin alone. The transport is smoothed into a colour field, large moves (more likely content than grade) are damped, and colours your footage doesn't contain are left alone.
-5. **Safety.** Skin protection, a soft highlight shoulder, soft gamut compression and a strength control keep the result usable.
-6. **Bake and check.** Everything is baked into a 33- or 65-point 3D LUT. Any tone reversals (a brighter input giving a darker output, the main cause of banding) are repaired, and the LUT is checked for banding risk, hue jumps and clipping in the colours your footage actually contains.
+2. **Footage frames.** With frames from several shots, LUTrep samples each one equally and fits a single grade to all of them, so the LUT suits the whole edit rather than one moment.
+3. **References.** In Multi mode, each still is measured on its own and LUTrep keeps what they agree on: for every statistic (tone points, neutral tints, saturation) it takes the weighted median across the stills, so one odd still can't pull the look. A still whose look clearly differs from the rest is flagged.
+4. **Tone match** in the perceptual [Oklab](https://bottosson.github.io/posts/oklab/) colour space. With *Different scene*, LUTrep copies how far the reference's black point, white point and mid-tones sit from typical footage, not from your frame, so a dark night scene doesn't darken a daytime clip. With *Same scene*, it copies the reference's tones directly.
+5. **Colour match.** Shadows, mid-tones and highlights get the reference's tint and saturation. *Copy palette* adds a full colour transfer in two steps: a linear (Monge–Kantorovich) transfer per tonal zone, then **sliced optimal transport** for what a linear transfer can't do, such as moving greens to teal while leaving skin alone. The transport is smoothed into a colour field, large moves (more likely content than grade) are damped, and colours your footage doesn't contain are left alone.
+6. **Safety.** Skin protection, a soft highlight shoulder, soft gamut compression and a strength control keep the result usable. With *Detect people* on, skin protection uses the colour range of the skin actually found in your footage (and gently moves it towards the reference's skin tone when the reference shows people), and *Focus on people* counts people up to 4× as much as the rest of the picture, when both your footage and the reference contain people.
+7. **Bake and check.** Everything is baked into a 33- or 65-point 3D LUT. Any tone reversals (a brighter input giving a darker output, the main cause of banding) are repaired, and the LUT is checked for banding risk, hue jumps and clipping in the colours your footage actually contains.
 
 All of this lives in [`core/lutrep-core.js`](core/lutrep-core.js), a single dependency-free file shared by every version.
 
@@ -65,6 +67,7 @@ All of this lives in [`core/lutrep-core.js`](core/lutrep-core.js), a single depe
 
 - **A single still can't fully tell the grade apart from what's in the picture.** A reference full of red cars and blue sky looks "red and blue" partly because of its content. Using several stills (Multi mode) helps a lot, because what they share is the grade and what differs is content. The *Match type* slider also helps: leave it near *Different scene* when copying a film look, and move it to *Same scene* only when the reference shows the same place and light. On LUTrep's test set, same-scene matches recover the grade very closely and three references beat no grade by a clear margin. With **one** reference from a different scene, the result is a convincing starting point but on average not closer to the true grade than leaving the clip alone, so expect to adjust it.
 - **Graphic or cartoon references** with a few flat colours match less well than photographic ones.
+- **People detection isn't in the Premiere panel yet.** It needs a native (C++) add-on, which Premiere supports from version 26.2. Premiere uses colour-based skin protection until then.
 - **The Premiere auto-apply is experimental**, because Adobe hasn't documented setting a Lumetri LUT from a plugin. The LUT is always saved, so you can apply it by hand.
 - The panels are new. Please [open an issue](../../issues) if something doesn't work in your version of Resolve or Premiere.
 
@@ -102,6 +105,9 @@ npm run serve     # build, then serve the web version at http://localhost:8080
 **Libraries bundled with LUTrep**
 - [LibRaw](https://www.libraw.org/) via [libraw-wasm](https://github.com/ybouane/libraw-wasm) opens camera RAW files in the web version (LGPL 2.1 / CDDL 1.0).
 - [tiny-inflate](https://github.com/foliojs/tiny-inflate) and the [jpeg-js](https://github.com/jpeg-js/jpeg-js) decoder (itself based on Mozilla's [pdf.js](https://github.com/mozilla/pdf.js)) decode images in the Premiere panel. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+**Downloaded when LUTrep is built** (not stored in this repository)
+- [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision runtime and the selfie multiclass segmentation model by Google, for people detection in the web version and Resolve panel (Apache 2.0).
 
 **Colour**
 - [Oklab](https://bottosson.github.io/posts/oklab/) colour space by Björn Ottosson.

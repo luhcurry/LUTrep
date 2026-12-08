@@ -10,6 +10,7 @@
     draft: null, undo: null, holding: false, // draft: slider values not applied yet; undo: settings before the last Apply
     refs: [], refMode: 'single', refView: 0, // refs: [{img, thumb, name, weight}]
     frame: null, model: null, lut: null, lutSize: 33,
+    frames: [], cur: 0, // footage frames from one or more shots: [{img, thumb, label, short, auto}]
     views: { before: null, after: null, ref: null }, view: 'after',
   };
   const store = {
@@ -63,11 +64,11 @@
     input.addEventListener('input', onChange); input.addEventListener('change', onChange);
     d.update(); defs.push(d); parent.appendChild(wrap);
   }
-  // sliders in folding groups (open/closed remembered)
+  // sliders in folding groups (open/closed remembered); settings that need people detection are left out here
   for (const grp of GL.SLIDER_GROUPS) {
     const b = document.createElement('button'); b.className = 'grp'; b.setAttribute('data-group', grp.key);
     const body = document.createElement('div'); body.className = 'grpbody'; body.setAttribute('data-body', grp.key);
-    for (const k of grp.keys) makeSlider(GL.sliderDef(k), body);
+    for (const k of grp.keys) if (!GL.sliderDef(k).needs) makeSlider(GL.sliderDef(k), body);
     $('groups').appendChild(b); $('groups').appendChild(body);
   }
   document.querySelectorAll('.grp').forEach((b) => {
@@ -165,35 +166,106 @@
   $('refBtn').addEventListener('click', () => pickRef(true));
   $('addRefBtn').addEventListener('click', () => pickRef(false));
 
-  async function setFrame(bytes, label) {
+  const MAX_FRAMES = 12;
+  /** "Added 4 frames. Skipped 3: too dark, title card." */
+  function pickMessage(pick) {
+    const n = pick.picked.length, sk = pick.skipped.length;
+    const why = sk ? ' Skipped ' + sk + ': ' + Array.from(new Set(pick.skipped.map((x) => x.reason))).join(', ') + '.' : '';
+    if (!n) return 'No new frames to add.' + why;
+    return 'Added ' + n + (n === 1 ? ' frame.' : ' frames.') + why;
+  }
+  const shortName = (label) => String(label || 'frame').replace(/^Frame from “(.*)”$/, '$1').replace(/\.[^.]+$/, '').slice(0, 12);
+  /** how: 'replace' (start again with this frame) or 'add' (one more shot for the same LUT). */
+  async function setFrame(bytes, label, how, auto, short) {
     try {
-      state.frame = load(bytes);
-      $('frameInfo').textContent = label + ' · ' + state.frame.width + '×' + state.frame.height;
+      const img = load(bytes), t = codec.downscale(img, 160);
+      const f = { img, thumb: codec.toDataUrl(t.data, t.width, t.height), label, short: short || shortName(label), auto: !!auto };
+      if (how === 'add' && state.frames.length) {
+        if (state.frames.length >= MAX_FRAMES) { msg('Up to ' + MAX_FRAMES + ' frames. Remove one to add another.', 'err'); return; }
+        state.frames.push(f);
+      } else state.frames = [f];
+      selectFrame(state.frames.length - 1, true);
       refit();
     } catch (e) { msg('Could not read the frame: ' + e.message, 'err'); }
   }
+  function selectFrame(i, quiet) {
+    state.cur = Math.max(0, Math.min(i, state.frames.length - 1));
+    const f = state.frames[state.cur];
+    state.frame = f ? f.img : null;
+    $('frameInfo').textContent = f ? f.label + ' · ' + f.img.width + '×' + f.img.height + (state.frames.length > 1 ? ' · ' + state.frames.length + ' frames' : '') : 'No frame yet.';
+    renderFrames();
+    if (!quiet) showFrame();
+  }
+  function renderFrames() {
+    const n = state.frames.length, tiles = $('frameTiles');
+    show($('frameStrip'), n > 0);
+    while (tiles.firstChild) tiles.removeChild(tiles.firstChild);
+    state.frames.forEach((f, i) => {
+      const t = document.createElement('div'); t.className = 'frametile' + (n > 1 && i === state.cur ? ' active' : '');
+      const img = document.createElement('img'); img.src = f.thumb; t.appendChild(img);
+      const row = document.createElement('div'); row.className = 'ft';
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = f.short; row.appendChild(nm);
+      if (f.auto) { const a = document.createElement('span'); a.className = 'auto'; a.textContent = 'auto'; row.appendChild(a); }
+      if (n > 1) {
+        const x = document.createElement('button'); x.textContent = '×'; x.title = 'Remove frame';
+        x.addEventListener('click', (e) => { e.stopPropagation(); state.frames.splice(i, 1); selectFrame(state.cur >= i && state.cur > 0 ? state.cur - 1 : state.cur, true); refit(); });
+        row.appendChild(x);
+      }
+      t.appendChild(row);
+      t.title = f.label + (n > 1 ? ' (click to preview this shot)' : '');
+      t.addEventListener('click', () => { if (i !== state.cur) selectFrame(i); });
+      tiles.appendChild(t);
+    });
+    $('frameAdd').disabled = n >= MAX_FRAMES;
+    show($('frameClear'), n > 1); show($('frameHint'), n === 1);
+    show($('shotLabel'), n > 1);
+    if (n > 1) $('shotLabel').textContent = 'Previewing shot ' + (state.cur + 1) + ' of ' + n + ' · one LUT for all';
+  }
+  $('frameClear').addEventListener('click', () => { state.frames = state.frames.slice(0, 1); selectFrame(0, true); refit(); });
+  $('frameAdd').addEventListener('click', () => show($('frameMenu'), $('frameMenu').classList.contains('hidden')));
+  $('addThisFrame').addEventListener('click', () => {
+    show($('frameMenu'), false);
+    busy($('frameAdd'), 'Grabbing…', async () => {
+      const r = await host.grabFrame();
+      if (!r.ok) { msg(r.error, 'err'); return false; }
+      msg(''); await setFrame(r.bytes, 'Frame from “' + r.clip + '”', 'add'); return true;
+    });
+  });
+  $('addAutoFrames').addEventListener('click', () => {
+    show($('frameMenu'), false);
+    busy($('frameAdd'), 'Picking…', async () => {
+      msg('Exporting frames to choose from…');
+      const r = await host.pickFrames({ count: 10 });
+      if (!r.ok) { msg(r.error, 'err'); return false; }
+      const small = r.frames.map((f) => { try { return codec.downscale(codec.decode(f.bytes), 256); } catch (_) { return null; } });
+      const pick = GL.pickFrames(small, Math.min(6, MAX_FRAMES - state.frames.length), state.frames.map((f) => f.img));
+      for (const i of pick.picked) await setFrame(r.frames[i].bytes, r.frames[i].clip + ' · ' + r.frames[i].tc, state.frames.length ? 'add' : 'replace', true, r.frames[i].tc);
+      msg(pickMessage(pick), pick.picked.length ? 'ok' : 'err');
+      return pick.picked.length > 0;
+    });
+  });
   $('grabBtn').addEventListener('click', () => busy($('grabBtn'), 'Grabbing…', async () => {
     const r = await host.grabFrame();
     if (!r.ok) { msg(r.error, 'err'); return false; }
     msg('');
-    await setFrame(r.bytes, 'Frame from “' + r.clip + '”');
+    await setFrame(r.bytes, 'Frame from “' + r.clip + '”', 'replace');
     return true;
   }));
   $('frameBtn').addEventListener('click', async () => {
     const r = await host.pickImage();
     if (!r.ok) { if (!r.canceled) msg(r.error, 'err'); return; }
-    await setFrame(r.bytes, r.name);
+    await setFrame(r.bytes, r.name, 'replace');
   });
 
   // ------------------------------------------------------------ matching
   function refit() {
     const refs = activeRefs();
-    if (!refs.length || !state.frame) {
+    if (!refs.length || !state.frames.length) {
       state.model = null; state.lut = null; state.views.after = null; show($('quality'), false);
       draw(); updateButtons(); return;
     }
     try {
-      state.model = GL.fit(state.frame, refs.map((r) => r.img), { weights: refs.map((r) => r.weight), profile: sel.value, exposure: state.settings.exposure });
+      state.model = GL.fit(state.frames.map((f) => f.img), refs.map((r) => r.img), { weights: refs.map((r) => r.weight), profile: sel.value, exposure: state.settings.exposure });
       rebuild();
     } catch (e) { msg('Match failed: ' + e.message, 'err'); }
   }
@@ -202,7 +274,8 @@
     if (!state.model || !state.lut) return;
     const q = GL.lutQuality(state.lut, state.model), s = GL.matchScore(state.model, state.lut), n = state.model.refCount || 1;
     $('qScore').textContent = s ? 'Colours ' + Math.round(Math.max(0, s.closer) * 100) + '% closer to the reference' + (n > 1 ? 's' : '') : '';
-    $('qNote').textContent = (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied.' : '');
+    const nf = state.model.frameCount || 1;
+    $('qNote').textContent = (nf > 1 ? 'One LUT built from ' + nf + ' frames. ' : '') + (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied.' : '');
     const list = $('qList'); while (list.firstChild) list.removeChild(list.firstChild);
     const items = q.warnings.length ? q.warnings.slice() : [{ level: 'ok', text: 'No problems found: smooth, no banding risk, no hue jumps.' }];
     const ag = state.model.agreement, act = activeRefs();
@@ -216,12 +289,17 @@
   function rebuild() {
     if (!state.model) return;
     state.lut = GL.bakeLut(state.model, state.settings, 33);
+    showFrame();
+    clearTimeout(qTimer); qTimer = setTimeout(showQuality, 300);
+  }
+  /** Previews the current frame with the current LUT. */
+  function showFrame() {
+    if (!state.lut || !state.frame) { draw(); updateButtons(); return; }
     const small = codec.downscale(state.frame, PREVIEW_MAX);
     const conv = GL.bakeConversionLut(sel.value, state.settings.exposure, 33);
     state.views.before = codec.toDataUrl(GL.applyLutToImage(conv, small), small.width, small.height);
     state.views.after = codec.toDataUrl(GL.applyLutToImage(state.lut, small), small.width, small.height);
     draw(); updateButtons();
-    clearTimeout(qTimer); qTimer = setTimeout(showQuality, 300);
   }
 
   // ------------------------------------------------------------ preview

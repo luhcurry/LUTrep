@@ -16,6 +16,8 @@
     draft: null, undo: null, holding: false, // draft: slider values not applied yet; undo: settings before the last Apply
     refs: [], refMode: 'single', refView: 0, // refs: [{img, url, name, weight}]
     frame: null, model: null, lut: null, lutSize: 33,
+    frames: [], cur: 0, // footage frames from one or more shots: [{img, url, name, label, auto, masks}]; cur = the one previewed
+    people: false, // skin and people detection on
     before: null, after: null, view: 'split', split: 0.5,
     display: 'rec709', frameBlob: null, frameName: 'photo',
     raw: null, // {camera, width, height, autoEv} when the photo is a camera RAW file
@@ -57,6 +59,16 @@
     det.querySelector('summary').textContent = grp.label;
     for (const k of grp.keys) makeSlider(ALL.find((d) => d.key === k), det);
     $('groups').appendChild(det);
+  }
+  // people detection (skin + subject): web and Resolve, where js/people.js is loaded
+  const PEOPLE = window.LUTrepPeople || null;
+  if (PEOPLE) {
+    const det = document.querySelector('details.group[data-group="colour"]');
+    const row = document.createElement('label'); row.className = 'check'; row.id = 'peopleRow';
+    row.innerHTML = '<input type="checkbox" id="detectPeople"><span><strong>Detect people</strong><small id="peopleNote"></small></span>';
+    const fd = ALL.find((x) => x.key === 'focus');
+    det.insertBefore(row, fd && fd.input ? fd.input.parentElement : null); // the switch, then Focus on people under it
+    $('peopleNote').textContent = host ? 'Finds skin and people, so skin protection only affects real skin and the match can focus on people. Runs on this computer.' : PEOPLE.note;
   }
   document.querySelectorAll('details.group').forEach((det) => {
     det.open = store.get('group.' + det.dataset.group, det.dataset.group === 'output' ? '0' : '1') === '1';
@@ -113,6 +125,36 @@
     toast('Back to your previous settings.', 'ok');
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); applyChanges(); } });
+  function updatePeopleUI() {
+    const d = ALL.find((x) => x.key === 'focus');
+    if (d && d.input) d.input.parentElement.hidden = !state.people;
+    const cb = $('detectPeople'); if (cb) cb.checked = state.people;
+  }
+  if (PEOPLE) {
+    $('detectPeople').addEventListener('change', (e) => {
+      state.people = e.target.checked; store.set('people', state.people ? '1' : '0');
+      updatePeopleUI(); refit();
+    });
+  }
+  /** Finds skin and people in every picture that hasn't been looked at yet, then matches again. */
+  let maskRun = null;
+  function ensureMasks() {
+    if (!state.people || !PEOPLE || maskRun) return;
+    const todo = state.frames.concat(state.refs).filter((x) => x.masks === undefined);
+    if (!todo.length) return;
+    maskRun = (async () => {
+      msg(PEOPLE.ready ? 'Finding people…' : 'Loading people detection (first time only)…');
+      try {
+        for (const x of todo) x.masks = await PEOPLE.masks(x.img);
+        msg('');
+      } catch (e) {
+        for (const x of todo) if (x.masks === undefined) x.masks = null;
+        state.people = false; store.set('people', '0'); updatePeopleUI();
+        msg('People detection could not start (' + (e && e.message ? e.message : e) + '). Skin protection uses colour instead.', 'err');
+      } finally { maskRun = null; }
+      refit();
+    })();
+  }
   function updateExposureSlider() {
     const d = ALL.find((x) => x.key === 'exposure');
     if (!d || !d.input) return;
@@ -190,20 +232,87 @@
     renderRefs(); refit();
   }
   document.querySelectorAll('#refModeSeg button').forEach((b) => b.addEventListener('click', () => setRefMode(b.dataset.refmode)));
-  async function setFrame(blob, label, fromFile) {
+  const MAX_FRAMES = 12;
+  /** "Added 4 frames. Skipped 3: too dark, title card." */
+  function pickMessage(pick) {
+    const n = pick.picked.length, sk = pick.skipped.length;
+    const why = sk ? ' Skipped ' + sk + ': ' + Array.from(new Set(pick.skipped.map((x) => x.reason))).join(', ') + '.' : '';
+    if (!n) return 'No new frames to add.' + why;
+    return 'Added ' + n + (n === 1 ? ' frame.' : ' frames.') + why;
+  }
+  const shortName = (label) => String(label || 'frame').replace(/^Frame from “(.*)”$/, '$1').replace(/\.[^.]+$/, '').slice(0, 18);
+  /**
+   * Loads a footage frame. how: 'replace' (start again with this frame) or 'add' (one more shot for the same LUT).
+   */
+  async function setFrame(blob, label, fromFile, how, extra) {
     if (fromFile && window.LUTrepRaw && window.LUTrepRaw.isRawName(label)) return setRawFrame(blob, label);
     if (fromFile && !window.LUTrepRaw && /\.(arw|cr2|cr3|nef|dng|raf|orf|rw2|pef|srw)$/i.test(label || '')) {
       msg('RAW support is still loading. Try again in a moment.', 'err'); return;
     }
     try {
-      state.frame = await decode(blob, previewSize());
+      const entry = Object.assign({ img: await decode(blob, previewSize()), url: URL.createObjectURL(blob), blob: fromFile ? blob : null, label: label || 'frame', name: (label || 'photo').replace(/\.[^.]+$/, ''), short: shortName(label), auto: false }, extra || {});
       if (state.raw) { state.raw = null; setSlider('exposure', 0); updateExposureSlider(); updateFormats(); }
-      state.frameBlob = fromFile ? blob : null;
-      state.frameName = (label || 'photo').replace(/\.[^.]+$/, '');
-      $('frameInfo').textContent = label + ' · ' + state.frame.width + '×' + state.frame.height;
+      if (how === 'add' && state.frames.length && state.display !== 'srgb') {
+        if (state.frames.length >= MAX_FRAMES) { URL.revokeObjectURL(entry.url); msg('Up to ' + MAX_FRAMES + ' frames. Remove one to add another.', 'err'); return; }
+        state.frames.push(entry);
+      } else {
+        state.frames.forEach((f) => URL.revokeObjectURL(f.url));
+        state.frames = [entry];
+      }
+      selectFrame(state.frames.length - 1, true);
       refit();
     } catch (e) { msg('Could not read the frame: ' + e.message, 'err'); }
   }
+  /** Makes frame i the one shown in the preview (the LUT stays the same). */
+  function selectFrame(i, quiet) {
+    state.cur = Math.max(0, Math.min(i, state.frames.length - 1));
+    const f = state.frames[state.cur];
+    state.frame = f ? f.img : null;
+    state.frameBlob = f ? f.blob : null;
+    state.frameName = f ? f.name : 'photo';
+    if (f) $('frameInfo').textContent = f.label + ' · ' + f.img.width + '×' + f.img.height + (state.frames.length > 1 ? ' · ' + state.frames.length + ' frames' : '');
+    renderFrames();
+    if (!quiet) showFrame();
+  }
+  function removeFrame(i) {
+    const [f] = state.frames.splice(i, 1); if (f) URL.revokeObjectURL(f.url);
+    if (!state.frames.length) { clearFootage(); return; }
+    selectFrame(state.cur > i ? state.cur - 1 : state.cur, true);
+    refit();
+  }
+  function clearFootage() {
+    state.frames = []; state.frame = null; state.frameBlob = null; state.model = null; state.lut = null; state.after = null;
+    $('frameInfo').textContent = 'No frame yet.'; $('quality').hidden = true;
+    renderFrames(); draw(); updateButtons();
+  }
+  function renderFrames() {
+    const strip = $('frameStrip'), n = state.frames.length;
+    strip.hidden = !n || state.display === 'srgb';
+    const tiles = $('frameTiles'); tiles.textContent = '';
+    state.frames.forEach((f, i) => {
+      const t = document.createElement('div');
+      t.className = 'frame-tile' + (n > 1 && i === state.cur ? ' active' : '');
+      t.tabIndex = 0; t.title = f.label + (n > 1 ? ' (click to preview this shot)' : '');
+      t.innerHTML = '<img alt=""><div class="row2"><span></span><em hidden>auto</em></div><button type="button" class="x" aria-label="Remove frame">×</button>';
+      t.querySelector('img').src = f.url;
+      t.querySelector('span').textContent = f.short;
+      t.querySelector('em').hidden = !f.auto;
+      t.querySelector('.x').hidden = n < 2;
+      t.querySelector('.x').addEventListener('click', (e) => { e.stopPropagation(); removeFrame(i); });
+      const pick = () => { if (i !== state.cur) selectFrame(i); };
+      t.addEventListener('click', pick);
+      t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+      tiles.appendChild(t);
+    });
+    $('frameAdd').hidden = n >= MAX_FRAMES;
+    $('frameHint').hidden = n !== 1;
+    $('frameClear').hidden = n < 2;
+    const sl = $('shotLabel');
+    sl.hidden = n < 2;
+    if (n > 1) sl.innerHTML = 'Previewing <strong>shot ' + (state.cur + 1) + ' of ' + n + '</strong> · one LUT for all';
+  }
+  $('frameClear').addEventListener('click', () => { const keep = state.frames[0]; state.frames.slice(1).forEach((f) => URL.revokeObjectURL(f.url)); state.frames = [keep]; selectFrame(0, true); refit(); });
+  $('frameFileMulti').addEventListener('change', async (e) => { for (const f of [...e.target.files]) await setFrame(f, f.name, true, 'add'); e.target.value = ''; });
 
   async function setRawFrame(file, label) {
     if (state.display !== 'srgb') setMode('srgb');
@@ -213,6 +322,9 @@
       const autoEv = CC.rawAutoExposure(raw);
       state.frame = CC.rawToImage(raw, previewSize());
       state.raw = { camera: raw.camera, width: raw.fullWidth, height: raw.fullHeight, autoEv };
+      state.frames.forEach((f) => URL.revokeObjectURL(f.url));
+      state.frames = [{ img: state.frame, url: '', blob: file, label, name: (label || 'photo').replace(/\.[^.]+$/, ''), short: shortName(label), auto: false }];
+      state.cur = 0; renderFrames();
       state.frameBlob = file;
       state.frameName = (label || 'photo').replace(/\.[^.]+$/, '');
       setSlider('exposure', autoEv); updateExposureSlider(); updateFormats();
@@ -248,7 +360,7 @@
     if (item) { e.preventDefault(); setReference(item.getAsFile(), 'pasted still'); }
   });
   // frame: file or drop on preview
-  $('frameFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) setFrame(f, f.name, true); });
+  $('frameFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) setFrame(f, f.name, true, 'replace'); e.target.value = ''; });
   const stage = $('stage');
   stage.addEventListener('dragover', (e) => e.preventDefault());
   stage.addEventListener('drop', (e) => { e.preventDefault(); const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/')); if (f) setFrame(f, f.name, true); });
@@ -263,8 +375,14 @@
     $('frameLabel').textContent = photo ? 'Load photo…' : 'Load frame image…';
     $('profileRow').hidden = photo;
     if (photo) sel.value = 'rec709';
+    if (photo && state.frames.length > 1) { // one photo at a time: keep the one on screen
+      const keep = state.frames[state.cur]; state.frames.forEach((f) => { if (f !== keep) URL.revokeObjectURL(f.url); });
+      state.frames = [keep]; state.cur = 0;
+    }
+    renderFrames();
     if (!photo && state.raw) { // RAW files are photos: leave them behind when switching to Video
       state.raw = null; state.frame = null; state.frameBlob = null; state.model = null; state.lut = null; state.after = null;
+      state.frames = []; renderFrames();
       setSlider('exposure', 0); updateFormats(); draw();
       $('frameInfo').textContent = 'No frame yet.';
       msg('RAW files open in Photo mode. Load a video frame to continue.', 'muted');
@@ -419,31 +537,44 @@
   // ------------------------------------------------------------ matching
   function refit() {
     const refs = activeRefs();
-    if (!refs.length || !state.frame) {
+    if (!refs.length || !state.frames.length) {
       state.model = null; state.lut = null; state.after = null; $('quality').hidden = true;
       draw(); updateButtons(); return;
     }
     try {
-      state.model = CC.fit(state.frame, refs.map((r) => r.img), { weights: refs.map((r) => r.weight), profile: inputProfile(), exposure: state.settings.exposure, display: state.display });
+      const people = state.people && !!PEOPLE;
+      state.model = CC.fit(state.frames.map((f) => f.img), refs.map((r) => r.img), {
+        weights: refs.map((r) => r.weight), profile: inputProfile(), exposure: state.settings.exposure, display: state.display,
+        frameMasks: people ? state.frames.map((f) => f.masks || null) : null,
+        refMasks: people ? refs.map((r) => (state.refs.find((x) => x.url === r.url) || r).masks || null) : null,
+        focus: state.settings.focus,
+      });
       rebuild();
+      if (people) ensureMasks();
     } catch (e) { msg('Match failed: ' + e.message, 'err'); }
   }
   let qTimer = null;
   function rebuild() {
     if (!state.model) return;
     state.lut = CC.bakeLut(state.model, state.settings, 33);
+    showFrame();
+    clearTimeout(qTimer); qTimer = setTimeout(showQuality, 250); // the report waits until you stop dragging
+  }
+  /** Previews the current frame with the current LUT. */
+  function showFrame() {
+    if (!state.lut || !state.frame) { draw(); updateButtons(); return; }
     const conv = CC.bakeConversionLut(inputProfile(), state.settings.exposure, 33, state.display);
     state.before = CC.applyLutToImage(conv, state.frame);
     state.after = CC.applyLutToImage(state.lut, state.frame);
     draw(); updateButtons();
-    clearTimeout(qTimer); qTimer = setTimeout(showQuality, 250); // the report waits until you stop dragging
   }
   function showQuality() {
     if (!state.model || !state.lut) return;
     const q = CC.lutQuality(state.lut, state.model), s = CC.matchScore(state.model, state.lut);
     const n = state.model.refCount || 1;
     $('qScore').textContent = s ? 'Colours ' + Math.round(Math.max(0, s.closer) * 100) + '% closer to the reference' + (n > 1 ? 's' : '') : '';
-    $('qScoreNote').textContent = (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied, not the content.' : '');
+    const nf = state.model.frameCount || 1;
+    $('qScoreNote').textContent = (nf > 1 ? 'One LUT built from ' + nf + ' frames. ' : '') + (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied, not the content.' : '');
     const list = $('qList'); list.textContent = '';
     const items = q.warnings.length ? q.warnings.slice() : [{ level: 'ok', text: 'No problems found: smooth, no banding risk, no hue jumps.' }];
     const ag = state.model.agreement, act = activeRefs();
@@ -602,14 +733,41 @@
     $('status').hidden = false;
     $('grabBtn').hidden = false;
     $('applyBtn').textContent = 'Create grade';
-    $('grabBtn').addEventListener('click', () => busy($('grabBtn'), async () => {
+    const pngBlob = (b64) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'image/png' });
+    const grab = async (how) => {
       const r = await host.grabFrame();
       if (!r.ok) { msg(r.error, 'err'); return false; }
-      const bytes = Uint8Array.from(atob(r.png), (c) => c.charCodeAt(0));
-      await setFrame(new Blob([bytes], { type: 'image/png' }), 'Frame from “' + r.clip + '”');
+      await setFrame(pngBlob(r.png), 'Frame from “' + r.clip + '”', false, how);
       msg(r.hadOtherLut ? 'Note: node 1 already had a LUT. “Create grade” will replace it — add a node first if you want to keep it.' : '', r.hadOtherLut ? 'err' : 'muted');
       return true;
-    }));
+    };
+    $('grabBtn').title = 'Start with the frame at the playhead. To add frames from other shots, use + under the preview.';
+    $('grabBtn').addEventListener('click', () => busy($('grabBtn'), () => grab('replace')));
+    // + under the preview: this frame, or let LUTrep pick frames across the timeline
+    $('frameAddLabel').textContent = 'Add';
+    const menu = $('frameMenu'), addBtn = $('frameAdd');
+    addBtn.setAttribute('aria-haspopup', 'menu');
+    const closeMenu = () => { menu.hidden = true; addBtn.setAttribute('aria-expanded', 'false'); };
+    addBtn.addEventListener('click', (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; addBtn.setAttribute('aria-expanded', String(!menu.hidden)); if (!menu.hidden) $('addThisFrame').focus(); });
+    document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target)) closeMenu(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { closeMenu(); addBtn.focus(); } });
+    $('addThisFrame').addEventListener('click', () => { closeMenu(); busy(addBtn, () => grab('add')); });
+    if (!host.pickFrames) $('addAutoFrames').hidden = true;
+    $('addAutoFrames').addEventListener('click', () => {
+      closeMenu();
+      busy(addBtn, async () => {
+        msg('Picking frames from your timeline…');
+        const r = await host.pickFrames({ count: 10 });
+        if (!r.ok) { msg(r.error, 'err'); return false; }
+        const blobs = r.frames.map((f) => pngBlob(f.png));
+        const small = await Promise.all(blobs.map((b) => decode(b, 256).catch(() => null)));
+        const room = MAX_FRAMES - state.frames.length;
+        const pick = CC.pickFrames(small, Math.min(6, room), state.frames.map((f) => f.img));
+        for (const i of pick.picked) await setFrame(blobs[i], r.frames[i].clip + (r.frames[i].tc ? ' · ' + r.frames[i].tc : ''), false, state.frames.length ? 'add' : 'replace', { auto: true, short: r.frames[i].tc || shortName(r.frames[i].clip) });
+        msg(pickMessage(pick), pick.picked.length ? 'ok' : 'err');
+        return pick.picked.length > 0;
+      });
+    });
     const poll = async () => {
       const s = await host.status(); const c = $('status');
       c.className = 'chip ' + (s.ok ? 'ok' : 'err');
@@ -620,7 +778,11 @@
   } else {
     $('applyBtn').textContent = 'Download LUT';
     $('exportBtn').hidden = true;
+    $('frameAdd').title = 'Add a still exported from another shot';
+    $('frameAdd').addEventListener('click', () => $('frameFileMulti').click());
   }
+  state.people = !!PEOPLE && store.get('people', host ? '1' : '0') === '1';
+  updatePeopleUI();
   state.refMode = store.get('refMode', 'single') === 'multi' ? 'multi' : 'single';
   renderRefs(); updateExposureSlider(); updateApplyBar();
   const ver = $('verLink'); if (ver && CC.VERSION) ver.textContent = 'v' + CC.VERSION + ' · What\'s new';

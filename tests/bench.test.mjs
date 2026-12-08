@@ -15,6 +15,10 @@ test('test set: no regression against the baseline', () => {
 test('test set: several references beat one', () => {
   assert.ok(r.multi < r.cross * 0.95, `multi ${r.multi.toFixed(2)} vs single ${r.cross.toFixed(2)}`);
 });
+test('test set: a LUT made from every shot fits the video better than one made from a single frame', () => {
+  assert.ok(r.shotsAll < r.shots1 * 0.97, `all shots ${r.shotsAll.toFixed(2)} vs one frame ${r.shots1.toFixed(2)}`);
+  if (base.shotsAll != null) assert.ok(r.shotsAll <= base.shotsAll * 1.03 + 0.02, 'shotsAll regression');
+});
 test('test set: same-scene and multi-reference matches improve on no grade', () => {
   // (one reference from a different scene still doesn't beat "no grade" on this hard set: see CHANGELOG 1.4.0)
   for (const k of ['same', 'multi']) assert.ok(r[k] < r.none, k);

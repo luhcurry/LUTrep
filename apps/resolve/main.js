@@ -1,6 +1,7 @@
 // LUTrep — DaVinci Resolve Studio Workflow Integration (Electron main process)
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const electron = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = electron;
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -99,31 +100,98 @@ ipcMain.handle('resolve:status', async () => {
   }
 });
 
+/**
+ * Grabs the frame under the playhead as PNG bytes, with node 1's LUT neutralised so LUTrep sees the clip as it comes
+ * from the camera (the user's own LUT is put back afterwards).
+ */
+async function grabHere(ctx, tmp, tag) {
+  try { await ctx.r.OpenPage('color'); } catch (_) {}
+  const dir = ensureLutDir();
+  const prev = await getLut(ctx, 1);
+  const neutralAbs = writeNeutral(dir);
+  const neutralSet = await setLut(ctx, 1, path.join('LUTrep', NEUTRAL_LUT), neutralAbs);
+  let still = null;
+  try { still = await ctx.timeline.GrabStill(); } finally {
+    if (neutralSet && prev && !/LUTrep/i.test(prev)) await setLut(ctx, 1, prev, prev); // put the user's own LUT back
+  }
+  if (!still) throw new Error('Resolve could not grab a still. Make sure the Color page viewer shows the clip.');
+  const gallery = await ctx.project.GetGallery();
+  const album = await gallery.GetCurrentStillAlbum();
+  const prefix = 'lutrep_' + tag;
+  const exported = await album.ExportStills([still], tmp, prefix, 'png');
+  try { await album.DeleteStills([still]); } catch (_) {}
+  if (!exported) throw new Error('Resolve could not export the still.');
+  const file = fs.readdirSync(tmp).filter((f) => f.startsWith(prefix) && /\.png$/i.test(f)).map((f) => path.join(tmp, f))[0];
+  if (!file) throw new Error('Exported still not found.');
+  return { png: fs.readFileSync(file).toString('base64'), clip: await ctx.item.GetName(), hadOtherLut: !!(prev && !/LUTrep/i.test(prev)) };
+}
+
 ipcMain.handle('resolve:grabFrame', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lutrep-'));
   try {
     const ctx = await context();
-    try { await ctx.r.OpenPage('color'); } catch (_) {}
-    const dir = ensureLutDir();
-    // Neutralise node 1's LUT while grabbing so we analyse the clip as it comes from the camera.
-    const prev = await getLut(ctx, 1);
-    const neutralAbs = writeNeutral(dir);
-    const neutralSet = await setLut(ctx, 1, path.join('LUTrep', NEUTRAL_LUT), neutralAbs);
-    const still = await ctx.timeline.GrabStill();
-    if (!still) throw new Error('Resolve could not grab a still. Make sure the Color page viewer shows the clip.');
-    const gallery = await ctx.project.GetGallery();
-    const album = await gallery.GetCurrentStillAlbum();
-    const exported = await album.ExportStills([still], tmp, 'lutrep_frame', 'png');
-    try { await album.DeleteStills([still]); } catch (_) {}
-    if (neutralSet && prev && !/LUTrep/i.test(prev)) await setLut(ctx, 1, prev, prev); // put the user's own LUT back
-    if (!exported) throw new Error('Resolve could not export the still.');
-    const file = fs.readdirSync(tmp).filter((f) => /\.png$/i.test(f)).map((f) => path.join(tmp, f))[0];
-    if (!file) throw new Error('Exported still not found.');
-    const data = fs.readFileSync(file);
-    return { ok: true, png: data.toString('base64'), clip: await ctx.item.GetName(), hadOtherLut: !!(prev && !/LUTrep/i.test(prev)) };
+    return Object.assign({ ok: true }, await grabHere(ctx, tmp, 'frame'));
   } catch (e) {
     return { ok: false, error: e.message };
   } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+// ---------------------------------------------------------------- pick frames across the timeline
+/** Timecode (non-drop) for a timeline frame number. */
+function frameToTc(frame, fps, startFrame, startTc) {
+  const f = Math.round(fps) || 24;
+  const p = String(startTc || '00:00:00:00').split(/[:;]/).map(Number);
+  let n = ((p[0] * 60 + p[1]) * 60 + p[2]) * f + p[3] + (frame - startFrame);
+  if (n < 0) n = 0;
+  const pad = (x) => String(x).padStart(2, '0');
+  return [Math.floor(n / (3600 * f)), Math.floor(n / (60 * f)) % 60, Math.floor(n / f) % 60, n % f].map(pad).join(':');
+}
+/**
+ * Candidate frames for "Pick frames for me": frames from the clips on video track 1 (spread across the timeline,
+ * up to `count`), or `count` frames across the clip if the timeline has just one. The panel then chooses the
+ * most useful ones and skips fades and titles. The playhead is put back where it was.
+ */
+ipcMain.handle('resolve:pickFrames', async (_e, opts) => {
+  const count = Math.max(2, Math.min(16, (opts && opts.count) || 10));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lutrep-'));
+  let ctx = null, back = null;
+  try {
+    ctx = await context();
+    const tl = ctx.timeline;
+    back = await tl.GetCurrentTimecode();
+    const fps = parseFloat(await tl.GetSetting('timelineFrameRate')) || 24;
+    const startFrame = await tl.GetStartFrame(), startTc = await tl.GetStartTimecode();
+    const items = ((await tl.GetItemListInTrack('video', 1)) || []).filter(Boolean);
+    let frames = [];
+    if (items.length > 1) { // spread across the clips; several per clip when there are few clips
+      const use = items.length > count ? Array.from({ length: count }, (_, k) => items[Math.floor(k * items.length / count)]) : items;
+      const per = Math.max(1, Math.floor(count / use.length));
+      for (const it of use) {
+        const a = await it.GetStart(), b = await it.GetEnd();
+        for (let j = 0; j < per; j++) frames.push(Math.round(a + (b - a) * (j + 0.5) / per));
+      }
+    } else {
+      const it = items[0] || ctx.item, a = await it.GetStart(), b = await it.GetEnd();
+      for (let k = 0; k < count; k++) frames.push(Math.round(a + (b - a) * (k + 0.5) / count));
+    }
+    const out = [];
+    for (let k = 0; k < frames.length; k++) {
+      const tc = frameToTc(frames[k], fps, startFrame, startTc);
+      if (!(await tl.SetCurrentTimecode(tc))) continue;
+      try {
+        const here = await context();
+        const g = await grabHere(here, tmp, 'pick' + k);
+        out.push({ png: g.png, clip: g.clip, tc });
+      } catch (_) { /* a gap or an unreadable clip: skip it */ }
+    }
+    if (!out.length) throw new Error('Could not grab any frames from this timeline.');
+    return { ok: true, frames: out };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    try { if (ctx && back) await ctx.timeline.SetCurrentTimecode(back); } catch (_) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
   }
 });
@@ -193,6 +261,42 @@ ipcMain.handle('file:revealLuts', async () => {
   return { ok: true };
 });
 
+// ---------------------------------------------------------------- panel files
+// The panel is served from lutrep://panel/ rather than file://, so it behaves like a web page: WebAssembly
+// (people detection) and its model load normally. Only files inside the plugin folder are served.
+const SCHEME = 'lutrep';
+let useScheme = false;
+try {
+  electron.protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
+  useScheme = true;
+} catch (_) { useScheme = false; }
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.tflite': 'application/octet-stream', '.json': 'application/json' };
+function servePanel() {
+  const { protocol } = electron;
+  const resolveFile = (url) => {
+    const rel = decodeURIComponent(new URL(url).pathname).replace(/^\/+/, '');
+    const file = path.normalize(path.join(__dirname, rel));
+    if (!file.startsWith(__dirname + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
+    return file;
+  };
+  if (typeof protocol.handle === 'function') {
+    protocol.handle(SCHEME, (req) => {
+      const file = resolveFile(req.url);
+      if (!file) return new Response('Not found', { status: 404 });
+      return new Response(fs.readFileSync(file), { headers: { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream' } });
+    });
+    return true;
+  }
+  if (typeof protocol.registerBufferProtocol === 'function') { // older Electron
+    protocol.registerBufferProtocol(SCHEME, (req, cb) => {
+      const file = resolveFile(req.url);
+      cb(file ? { mimeType: MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', data: fs.readFileSync(file) } : { error: -6 });
+    });
+    return true;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- window
 let win = null;
 function createWindow() {
@@ -209,7 +313,10 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.session.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
   win.once('ready-to-show', () => win.show());
-  win.loadFile(path.join(__dirname, 'index.html'));
+  let served = false;
+  if (useScheme) { try { served = servePanel(); } catch (_) { served = false; } }
+  if (served) win.loadURL(SCHEME + '://panel/index.html');
+  else win.loadFile(path.join(__dirname, 'index.html'));
 }
 
 app.whenReady().then(createWindow);

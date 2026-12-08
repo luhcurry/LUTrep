@@ -69,6 +69,27 @@
     return out;
   }
 
+  /** Exports the sequence frame at `time` (a TickTime) as PNG bytes. */
+  async function exportFrameAt(seq, time) {
+    const size = await seq.getFrameSize();
+    const tmp = await lfs.getTemporaryFolder();
+    const stamp = 'lutrep_frame_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+    const folder = tmp.nativePath.endsWith(sep()) ? tmp.nativePath : tmp.nativePath + sep();
+    const ok = await ppro.Exporter.exportSequenceFrame(seq, time, stamp + '.png', folder, Math.round(size.width), Math.round(size.height));
+    if (!ok) throw new Error('Premiere could not export the frame.');
+    // Premiere may take a moment to write the file, and some versions add a second ".png".
+    let entry = null;
+    for (let i = 0; i < 40 && !entry; i++) {
+      const entries = await tmp.getEntries();
+      entry = entries.find((e) => e.isFile && e.name.startsWith(stamp));
+      if (!entry) await new Promise((r) => setTimeout(r, 150));
+    }
+    if (!entry) throw new Error('Exported frame not found.');
+    const buf = await entry.read({ format: formats.binary });
+    try { await entry.delete(); } catch (_) {}
+    return new Uint8Array(buf);
+  }
+
   const host = {
     name: 'Premiere Pro',
 
@@ -84,24 +105,41 @@
     async grabFrame() {
       try {
         const { seq } = await context();
-        const time = await seq.getPlayerPosition();
-        const size = await seq.getFrameSize();
-        const tmp = await lfs.getTemporaryFolder();
-        const stamp = 'lutrep_frame_' + Date.now();
-        const folder = tmp.nativePath.endsWith(sep()) ? tmp.nativePath : tmp.nativePath + sep();
-        const ok = await ppro.Exporter.exportSequenceFrame(seq, time, stamp + '.png', folder, Math.round(size.width), Math.round(size.height));
-        if (!ok) throw new Error('Premiere could not export the frame.');
-        // Premiere may take a moment to write the file, and some versions add a second ".png".
-        let entry = null;
-        for (let i = 0; i < 40 && !entry; i++) {
-          const entries = await tmp.getEntries();
-          entry = entries.find((e) => e.isFile && e.name.startsWith(stamp));
-          if (!entry) await new Promise((r) => setTimeout(r, 150));
+        const bytes = await exportFrameAt(seq, await seq.getPlayerPosition());
+        return { ok: true, bytes, clip: seq.name };
+      } catch (e) { return { ok: false, error: e.message }; }
+    },
+
+    /**
+     * Candidate frames for "Pick frames for me": the middle of each selected clip (2 or more selected), frames
+     * across the selected clip (1 selected), or frames across the whole sequence (none selected).
+     * The panel then chooses the most useful ones and skips fades and titles.
+     */
+    async pickFrames(opts) {
+      try {
+        const count = Math.max(2, Math.min(16, (opts && opts.count) || 10));
+        const { seq } = await context();
+        const clips = await selectedVideoClips(seq);
+        const secs = (t) => (t && typeof t.seconds === 'number' ? t.seconds : 0);
+        let times = [], where = seq.name;
+        if (clips.length > 1) {
+          for (const c of clips.slice(0, count)) times.push((secs(await c.item.getStartTime()) + secs(await c.item.getEndTime())) / 2);
+          where = clips.length + ' selected clips';
+        } else {
+          let a = 0, b = secs(await seq.getEndTime());
+          if (clips.length === 1) { a = secs(await clips[0].item.getStartTime()); b = secs(await clips[0].item.getEndTime()); where = clips[0].name; }
+          for (let k = 0; k < count; k++) times.push(a + (b - a) * (k + 0.5) / count);
         }
-        if (!entry) throw new Error('Exported frame not found.');
-        const buf = await entry.read({ format: formats.binary });
-        try { await entry.delete(); } catch (_) {}
-        return { ok: true, bytes: new Uint8Array(buf), clip: seq.name };
+        const out = [];
+        for (const t of times) {
+          try {
+            const bytes = await exportFrameAt(seq, ppro.TickTime.createWithSeconds(t));
+            const m = Math.floor(t / 60), s2 = Math.floor(t % 60);
+            out.push({ bytes, clip: where, tc: m + ':' + String(s2).padStart(2, '0') });
+          } catch (_) { /* skip a frame that won't export */ }
+        }
+        if (!out.length) throw new Error('Could not export any frames from this sequence.');
+        return { ok: true, frames: out };
       } catch (e) { return { ok: false, error: e.message }; }
     },
 

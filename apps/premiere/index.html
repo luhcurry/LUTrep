@@ -33,7 +33,7 @@
   <div class="label">Camera / log profile</div>
   <select id="profile"></select>
   <div class="row gap">
-    <button id="grabBtn" class="secondary">Grab frame at playhead</button>
+    <button id="grabBtn" class="secondary" title="Start with the frame at the playhead. To add frames from other shots, use + Add under the preview.">Grab frame at playhead</button>
     <button id="frameBtn" class="quiet">Load image…</button>
   </div>
   <div id="frameInfo" class="muted small">No frame yet.</div>
@@ -45,11 +45,24 @@
     <button class="tab" data-view="before">Before</button>
     <button class="tab" data-view="ref">Reference</button>
   </div>
+  <div id="shotLabel" class="muted small hidden"></div>
   <div class="stage">
     <img id="preview" class="hidden">
     <div id="empty" class="muted small">Add a reference and a frame to see the match.</div>
   </div>
   <button id="holdBtn" class="hold hidden" title="Hold to see the footage without the grade">Hold to compare</button>
+  <div id="frameStrip" class="hidden">
+    <div id="frameTiles" class="frametiles"></div>
+    <div class="row gap">
+      <button id="frameAdd" class="secondary">+ Add</button>
+      <button id="frameClear" class="link hidden">Clear frames</button>
+    </div>
+    <div id="frameMenu" class="framemenu hidden">
+      <button id="addThisFrame" class="menuitem"><div class="mt">This frame</div><div class="muted small">The frame at your playhead</div></button>
+      <button id="addAutoFrames" class="menuitem"><div class="mt">Pick frames for me</div><div class="muted small">6 frames from the selected clips or the sequence, skipping fades and titles</div></button>
+    </div>
+    <div id="frameHint" class="muted small">Add frames from your other shots to get one LUT that fits them all.</div>
+  </div>
 </div>
 
 <div class="section">

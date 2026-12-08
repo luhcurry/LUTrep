@@ -135,13 +135,18 @@
     return { x0: left, y0: top, x1: right, y1: bot };
   }
 
-  /** Samples up to maxSamples pixels, converts with `convert`, returns Oklab arrays. */
-  function sampleOklab(img, convert, maxSamples, toLin, codes) {
+  /**
+   * Samples up to maxSamples pixels, converts with `convert`, returns Oklab arrays.
+   * masks (optional): {skin, subject} Uint8Arrays the size of the image (0..255); each sample then carries
+   * its skin and subject values in `sk` and `sj`.
+   */
+  function sampleOklab(img, convert, maxSamples, toLin, codes, masks) {
     const box = detectBars(img);
     const W = box.x1 - box.x0, H = box.y1 - box.y0;
     const stride = Math.max(1, Math.floor(Math.sqrt((W * H) / (maxSamples || 60000))));
     const get = pixelGetter(img), px = [0, 0, 0], d = [0, 0, 0], lab = [0, 0, 0];
-    const Ls = [], As = [], Bs = [];
+    const Ls = [], As = [], Bs = [], SK = [], SJ = [];
+    const mSkin = masks && masks.skin, mSubj = masks && masks.subject;
     for (let y = box.y0; y < box.y1; y += stride) {
       for (let x = box.x0; x < box.x1; x += stride) {
         get(x, y, px);
@@ -149,9 +154,14 @@
         convert(px[0], px[1], px[2], d);
         linToOklab(toLin(d[0]), toLin(d[1]), toLin(d[2]), lab);
         Ls.push(lab[0]); As.push(lab[1]); Bs.push(lab[2]);
+        if (mSkin) SK.push(mSkin[y * img.width + x] / 255);
+        if (mSubj) SJ.push(mSubj[y * img.width + x] / 255);
       }
     }
-    return { L: Float64Array.from(Ls), a: Float64Array.from(As), b: Float64Array.from(Bs), bars: box };
+    const out = { L: Float64Array.from(Ls), a: Float64Array.from(As), b: Float64Array.from(Bs), bars: box };
+    if (mSkin) out.sk = Float32Array.from(SK);
+    if (mSubj) out.sj = Float32Array.from(SJ);
+    return out;
   }
 
   // ---------- statistics ----------
@@ -269,17 +279,24 @@
 
   /**
    * Fits a grade model.
-   * @param frame  footage frame image (camera code values)
-   * @param ref    reference image (display-referred, e.g. a film screenshot)
-   * @param opts   {profile, exposure}
+   * @param frame  footage frame image (camera code values), or an array of frames from several shots: they are
+   *               pooled (each counts equally, or by opts.frameWeights) so one LUT fits them all
+   * @param ref    reference image (display-referred, e.g. a film screenshot), or an array of stills
+   * @param opts   {profile, exposure, display, weights (per still), frameWeights,
+   *               frameMasks / refMasks: per image {skin, subject} masks (see sampleOklab) or null,
+   *               focus: 0..1, how much more the subject counts than the rest of the picture}
    */
   function fit(frame, ref, opts) {
     opts = opts || {};
     const display = transfer(opts.display).key;
     const convert = makeConverter(opts.profile, opts.exposure, display);
-    const codes = [];
-    const S = sampleOklab(frame, convert, 60000, transfer(display).toLin, codes);
-    const R = sampleRefs(Array.isArray(ref) ? ref : [ref], opts.weights, display);
+    const frames = Array.isArray(frame) ? frame : [frame];
+    // subject focus needs the subject found on both sides, or the footage's statistics would be skewed against the reference's
+    const hasSubj = (ms) => !!ms && ms.some((m) => m && m.subject);
+    const focus = hasSubj(opts.frameMasks) && hasSubj(opts.refMasks) ? clamp(+opts.focus || 0, 0, 1) : 0;
+    const S = samplePool(frames, opts.frameWeights, convert, transfer(display).toLin, opts.frameMasks, focus, true);
+    const refs = Array.isArray(ref) ? ref : [ref], convR = makeConverter('rec709', 0, display), toLR = transfer(display).toLin;
+    const R = samplePool(refs, opts.weights, convR, toLR, opts.refMasks, focus, false);
     const cdfS = buildCdf(S.L), cdfR = buildCdf(R.L);
     const qS = quantiles(S.L), qR = quantiles(R.L);
     const muS = mean(S.L), muR = mean(R.L);
@@ -289,40 +306,139 @@
       cdfS, qR, qS, muS, muR, sdS, sdR,
       zS: zoneStats(S, cdfS), zR: zoneStats(R, cdfR),
       nS: neutralTints(S, cdfS), nR: neutralTints(R, cdfR),
-      bars: R.bars, refCount: R.count,
-      score: scoreSamples(codes, R),
+      bars: R.bars, refCount: R.count, frameCount: S.count,
+      score: scoreSamples(S.codes, R),
       // 1.4 engine: each still's own statistics (for consensus) and colour samples (for transport)
       perRef: R.each.map((e) => { const c = buildCdf(e.S.L); return { weight: e.weight, q: quantiles(e.S.L), n: neutralTints(e.S, c) }; }),
       otS: subsample3([S.L, S.a, S.b], OT_N), otR: subsample3([R.L, R.a, R.b], OT_N),
+      // 1.5: skin found by skin detection (null = detection not run; {none:true} = run, no skin in the pictures)
+      skinS: S.skin, skinR: R.skin,
       summary: { srcMeanL: muS, refMeanL: muR, srcContrast: sdS, refContrast: sdR },
     };
     model.agreement = refAgreement(model.perRef); // flags a still whose look differs from the others (null for one)
     return model;
   }
 
-  /**
-   * Samples several reference stills into one pool. Each still gets a share of the samples in proportion
-   * to its weight (equal by default), so a large still doesn't outvote a small one. What the stills have
-   * in common (the grade) is reinforced; what only one of them shows (its content) is diluted.
-   */
+  /** Back-compat helper (1.3+): pools reference stills. */
   function sampleRefs(refs, weights, display) {
-    if (!refs.length) throw new Error('LUTrep: no reference image');
-    const w = refs.map((_, i) => Math.max(0, weights && weights[i] != null ? +weights[i] : 1));
-    const wsum = w.reduce((a, b) => a + b, 0) || refs.length;
-    const conv = makeConverter('rec709', 0, display), toL = transfer(display).toLin;
-    const L = [], A = [], B = [], each = [];
-    let bars = null;
-    refs.forEach((img, i) => {
+    return samplePool(refs, weights, makeConverter('rec709', 0, display), transfer(display).toLin, null, 0, false);
+  }
+
+  /**
+   * Samples several images into one pool. Each image gets a share of the samples in proportion to its weight
+   * (equal by default), so a large image doesn't outvote a small one. For reference stills, what they have in
+   * common (the grade) is reinforced; for footage frames, the LUT is fitted to all the shots at once.
+   * With subject masks and focus > 0, subject pixels are counted up to 4× as often as the rest.
+   * With skin masks, the skin samples are summarised in `skin` (see skinStats).
+   */
+  function samplePool(imgs, weights, conv, toL, masks, focus, wantCodes) {
+    if (!imgs.length || !imgs[0]) throw new Error('LUTrep: no image');
+    const w = imgs.map((_, i) => Math.max(0, weights && weights[i] != null ? +weights[i] : 1));
+    const wsum = w.reduce((a, b) => a + b, 0) || imgs.length;
+    const L = [], A = [], B = [], codes = wantCodes ? [] : null, each = [];
+    const skL = [], skA = [], skB = [];
+    let bars = null, skinRun = false;
+    imgs.forEach((img, i) => {
       if (!w[i] && wsum) return;
+      const m = masks && masks[i];
       const n = Math.max(2000, Math.round(60000 * (w[i] || 1) / wsum));
-      const r = sampleOklab(img, conv, Math.max(n, 20000), toL);
+      const c = wantCodes ? [] : null;
+      const r = sampleOklab(img, conv, Math.max(n, 20000), toL, c, m);
       if (!bars) bars = r.bars;
-      each.push({ S: r, weight: w[i] || 1 });
-      // trim to the share so each still counts as intended, whatever its size
-      const k = Math.min(r.L.length, n), step = r.L.length / k;
-      for (let j = 0; j < k; j++) { const q = Math.floor(j * step); L.push(r.L[q]); A.push(r.a[q]); B.push(r.b[q]); }
+      if (r.sk) {
+        skinRun = true;
+        for (let j = 0; j < r.sk.length; j++) if (r.sk[j] > 0.6) { skL.push(r.L[j]); skA.push(r.a[j]); skB.push(r.b[j]); }
+      }
+      // subject focus: repeat subject samples (deterministically) so they count more
+      let idx = null;
+      if (r.sj && focus > 0) {
+        idx = [];
+        for (let j = 0; j < r.L.length; j++) {
+          const rep = 1 + 3 * focus * r.sj[j], whole = Math.floor(rep), frac = rep - whole;
+          for (let t = 0; t < whole; t++) idx.push(j);
+          if (frac > ((j * 0.6180339887) % 1)) idx.push(j);
+        }
+      }
+      const len = idx ? idx.length : r.L.length;
+      // trim to the share so each image counts as intended, whatever its size
+      const k = Math.min(len, n), step = len / k, from = L.length;
+      for (let j = 0; j < k; j++) {
+        let q = Math.floor(j * step); if (idx) q = idx[q];
+        L.push(r.L[q]); A.push(r.a[q]); B.push(r.b[q]);
+        if (codes) codes.push(c[q * 3], c[q * 3 + 1], c[q * 3 + 2]);
+      }
+      // each image's own samples, as weighted (for consensus between stills); the full sample when not weighted
+      each.push({ S: idx ? { L: Float64Array.from(L.slice(from)), a: Float64Array.from(A.slice(from)), b: Float64Array.from(B.slice(from)) } : r, weight: w[i] || 1 });
     });
-    return { L: Float64Array.from(L), a: Float64Array.from(A), b: Float64Array.from(B), bars, count: refs.length, each };
+    return {
+      L: Float64Array.from(L), a: Float64Array.from(A), b: Float64Array.from(B), codes, bars, count: imgs.length, each,
+      skin: skinRun ? skinStats(skL, skA, skB) : null,
+    };
+  }
+
+  /** Mean and spread of the detected skin colours (Oklab). {none: true} when too little skin was found. */
+  function skinStats(L, A, B) {
+    const n = L.length;
+    if (n < 150) return { none: true };
+    const ml = mean(L), ma = mean(A), mb = mean(B);
+    let caa = 0, cab = 0, cbb = 0;
+    for (let i = 0; i < n; i++) { const da = A[i] - ma, db = B[i] - mb; caa += da * da; cab += da * db; cbb += db * db; }
+    const sdL = std(L, ml);
+    // a floor on the spread: a few pixels of very even skin mustn't make the protection pin-sharp
+    const f = 0.012 * 0.012;
+    return { n, L: ml, sdL: Math.max(sdL, 0.06), a: ma, b: mb, C: [caa / n + f, cab / n, cab / n, cbb / n + f] };
+  }
+
+  /**
+   * Picks up to n frames that together describe a video well, from candidate frames (small images, any order):
+   * skips black, faded and nearly flat frames and title cards, then chooses frames that differ most from each
+   * other (in brightness, contrast and colour). `have`: frames already chosen (not returned; new picks avoid
+   * repeating them). Returns {picked: [indices], skipped: [{index, reason}]}.
+   */
+  function pickFrames(cands, n, have) {
+    n = n || 6;
+    const T = transfer('rec709').toLin, lab = [0, 0, 0], px = [0, 0, 0];
+    const feats = [], skipped = [], anchors = [];
+    const feature = (img) => {
+      const get = pixelGetter(img), step = Math.max(1, Math.floor(Math.sqrt(img.width * img.height / 4000)));
+      const Ls = [], As = [], Bs = []; let dark = 0;
+      for (let y = 0; y < img.height; y += step) for (let x = 0; x < img.width; x += step) {
+        get(x, y, px); linToOklab(T(px[0]), T(px[1]), T(px[2]), lab);
+        Ls.push(lab[0]); As.push(lab[1]); Bs.push(lab[2]); if (lab[0] < 0.12) dark++;
+      }
+      const mL = mean(Ls), sL = std(Ls, mL), darkFrac = dark / Ls.length;
+      const ma = mean(As), mb = mean(Bs), sa = std(As, ma), sb = std(Bs, mb);
+      let reason = null;
+      if (darkFrac > 0.75 && sL > 0.08) reason = 'title card';
+      else if (mL < 0.1 || (mL < 0.18 && sL < 0.05)) reason = 'too dark';
+      else if (sL < 0.025 && Math.hypot(sa, sb) < 0.01) reason = 'flat';
+      return { reason, f: [mL, sL, ma * 3, mb * 3, (sa + sb) * 2], info: sL + sa + sb };
+    };
+    for (const img of have || []) if (img) { const q = feature(img); if (!q.reason) anchors.push(q); }
+    cands.forEach((img, i) => {
+      if (!img) { skipped.push({ index: i, reason: 'unreadable' }); return; }
+      const q = feature(img);
+      if (q.reason) skipped.push({ index: i, reason: q.reason }); else feats.push(Object.assign(q, { i }));
+    });
+    if (!feats.length) return { picked: [], skipped };
+    const dist = (p, q) => Math.hypot(...p.f.map((v, k) => v - q.f[k]));
+    const SAME = 0.015; // closer than this = the same shot, as far as the LUT is concerned
+    // start from the most varied frame (unless frames are already chosen), then repeatedly add the frame least
+    // like everything chosen so far
+    const chosen = anchors.slice(), picked = [];
+    if (!chosen.length) { const first = feats.reduce((a, b) => (b.info > a.info ? b : a)); chosen.push(first); picked.push(first); }
+    while (picked.length < n) {
+      let best = null, bd = -1;
+      for (const c of feats) {
+        if (chosen.includes(c)) continue;
+        const d = Math.min(...chosen.map((p) => dist(p, c)));
+        if (d > bd) { bd = d; best = c; }
+      }
+      if (!best || bd < SAME) break; // the rest repeat what's already chosen
+      chosen.push(best); picked.push(best);
+    }
+    for (const c of feats) if (!picked.includes(c)) skipped.push({ index: c.i, reason: 'repeats another frame' });
+    return { picked: picked.map((p) => p.i).sort((a, b) => a - b), skipped: skipped.sort((a, b) => a.index - b.index) };
   }
 
   // ---------- 1.4 engine: consensus, transport, hue sectors ----------
@@ -504,7 +620,7 @@
   }
 
   // ---------- grade construction ----------
-  const DEFAULTS = { strength: 0.8, tone: 0.6, brightness: 0.5, colour: 1, saturation: 1, skin: 0.6, scene: 0.1, palette: 0.3, stretchMin: 0.5, stretchMax: 1.8, engine: 'new' };
+  const DEFAULTS = { strength: 0.8, tone: 0.6, brightness: 0.5, colour: 1, saturation: 1, skin: 0.6, focus: 0.5, scene: 0.1, palette: 0.3, stretchMin: 0.5, stretchMax: 1.8, engine: 'new' };
   // New-engine constants, tuned on the test set (tests/bench):
   //   priorMid: across different scenes, how much of the reference's mid-tone offset (from typical footage) to copy
   //   tau0/tau1: how large a colour move the transport trusts before damping it, at Different / Same scene (Oklab)
@@ -637,6 +753,21 @@
       return out;
     }
 
+    // skin detection (1.5): the footage's own skin colours, and (when the reference shows people too) a gentle
+    // move towards the reference's skin tone, capped so a very different skin tone isn't forced onto anyone
+    const skS = model.skinS && (model.skinS.none || model.skinS.C) ? model.skinS : null;
+    let skInv = null; const skShift = [0, 0];
+    if (skS && !skS.none) {
+      const c = skS.C, det = c[0] * c[3] - c[1] * c[2];
+      skInv = [c[3] / det, -c[1] / det, -c[2] / det, c[0] / det];
+      const R = model.skinR;
+      if (R && !R.none) {
+        let dA = R.a - skS.a, dB = R.b - skS.b; const m = Math.hypot(dA, dB), cap = 0.025;
+        if (m > cap) { dA *= cap / m; dB *= cap / m; }
+        skShift[0] = 0.5 * dA; skShift[1] = 0.5 * dB;
+      }
+    }
+
     /** display rgb in -> display rgb out */
     return function grade(r, g, b, out) {
       linToOklab(toLin(r), toLin(g), toLin(b), lab);
@@ -655,12 +786,19 @@
       let na = lerp(la, pa, o.palette), nb = lerp(lb, pb, o.palette);
       na = lerp(a0, na, o.colour); nb = lerp(b0, nb, o.colour);
       // skin protection: keep skin hues close to the source, allow a gentle tint
-      if (o.skin > 0) {
-        const C = Math.hypot(a0, b0), h = Math.atan2(b0, a0) * 180 / Math.PI;
-        const dh = (h - 58) / 22;
-        const sw = Math.exp(-dh * dh) * smoothstep(0.012, 0.035, C) * (1 - smoothstep(0.13, 0.2, C)) * smoothstep(0.25, 0.4, L0);
+      if (o.skin > 0 && !(skS && skS.none)) {
+        let sw;
+        if (skS) { // skin detection ran: protect the colours that were actually skin in this footage
+          const da = a0 - skS.a, db = b0 - skS.b, dl = (L0 - skS.L) / (2.5 * skS.sdL);
+          const m2 = (skInv[0] * da * da + 2 * skInv[1] * da * db + skInv[3] * db * db) / 4; // within ~2 sd
+          sw = Math.exp(-0.5 * m2) * Math.exp(-0.5 * dl * dl);
+        } else { // no detection: a hue range typical of skin
+          const C = Math.hypot(a0, b0), h = Math.atan2(b0, a0) * 180 / Math.PI;
+          const dh = (h - 58) / 22;
+          sw = Math.exp(-dh * dh) * smoothstep(0.012, 0.035, C) * (1 - smoothstep(0.13, 0.2, C)) * smoothstep(0.25, 0.4, L0);
+        }
         const p = o.skin * sw;
-        na = lerp(na, a0 + 0.3 * (na - a0), p); nb = lerp(nb, b0 + 0.3 * (nb - b0), p);
+        na = lerp(na, a0 + 0.3 * (na - a0) + skShift[0], p); nb = lerp(nb, b0 + 0.3 * (nb - b0) + skShift[1], p);
       }
       na *= o.saturation; nb *= o.saturation;
       gamutMap(tone(L0), na, nb, lin);
@@ -1140,6 +1278,8 @@
     advanced: [
       { key: 'saturation', label: 'Saturation', min: 0, max: 2, step: 0.01, unit: 'mult' },
       { key: 'skin', label: 'Skin protection', min: 0, max: 1, step: 0.01, unit: 'pct' },
+      { key: 'focus', label: 'Focus on people', min: 0, max: 1, step: 0.01, unit: 'pct', refit: true, needs: 'people',
+        tip: 'How much more the people count than the rest of the picture when matching. Needs people in both your footage and the reference.' },
       { key: 'exposure', label: 'Exposure (log footage)', min: -3, max: 5, step: 0.1, unit: 'stops', refit: true },
     ],
   };
@@ -1147,7 +1287,7 @@
   const SLIDER_GROUPS = [
     { key: 'match', label: 'Match', keys: ['strength', 'scene'] },
     { key: 'tone', label: 'Tone', keys: ['tone', 'brightness', 'exposure'] },
-    { key: 'colour', label: 'Colour', keys: ['colour', 'palette', 'saturation', 'skin'] },
+    { key: 'colour', label: 'Colour', keys: ['colour', 'palette', 'saturation', 'skin', 'focus'] },
   ];
   const sliderDef = (key) => SLIDERS.main.concat(SLIDERS.advanced).find((d) => d.key === key);
   function formatSlider(def, v) {
@@ -1158,8 +1298,8 @@
   }
 
   const api = {
-    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.4.1', LUT_SIZES: [33, 65],
-    listProfiles, makeConverter, fit, buildGrade, bakeLut, repairMonotone, lutQuality, matchScore, bakeConversionLut, toCube, identityLut,
+    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.5.0', LUT_SIZES: [33, 65],
+    listProfiles, makeConverter, fit, pickFrames, sampleRefs, buildGrade, bakeLut, repairMonotone, lutQuality, matchScore, bakeConversionLut, toCube, identityLut,
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,
     RAW_SCALE, rawEncodeTable, rawToImage, rawAutoExposure, gradeRawRows, lutLookup,

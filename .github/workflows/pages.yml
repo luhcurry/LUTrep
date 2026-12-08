@@ -13,6 +13,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      LUTREP_REQUIRE_PEOPLE: '1' # the live site must include people detection
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

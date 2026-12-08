@@ -9,6 +9,7 @@ on:
     paths:
       - 'installers/**'
       - 'tools/build.mjs'
+      - 'tools/fetch-mediapipe.mjs'
       - 'tools/*-installer.*'
       - 'apps/resolve/**'
       - 'apps/premiere/manifest.json'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'installers/**'
       - 'tools/build.mjs'
+      - 'tools/fetch-mediapipe.mjs'
       - 'tools/*-installer.*'
       - 'apps/resolve/**'
       - 'apps/premiere/manifest.json'
@@ -43,6 +45,8 @@ jobs:
         with:
           node-version: 20
       - run: npm run build
+        env:
+          LUTREP_REQUIRE_PEOPLE: '1'
       - run: tools/build-mac-installer.sh
       - name: Install + uninstall smoke test
         run: tools/test-mac-installer.sh
@@ -68,6 +72,8 @@ jobs:
       - name: Install Inno Setup and zip
         run: choco install innosetup zip --no-progress -y
       - run: npm run build
+        env:
+          LUTREP_REQUIRE_PEOPLE: '1'
       - run: pwsh tools/build-windows-installer.ps1
       - name: Install + uninstall smoke test
         run: pwsh tools/test-windows-installer.ps1

@@ -1,7 +1,8 @@
 name: Release
 # Runs when a release is published on GitHub (Releases → Draft a new release → tag e.g. v1.0.1 → Publish).
 # Builds the Resolve and Premiere packages plus the Mac and Windows installers, attaches them to that release, and adds the matching
-# CHANGELOG.md section as release notes (only if the release description was left empty).
+# CHANGELOG.md section as release notes (if the release description was left empty, or GitHub pre-filled it with
+# the commit message).
 on:
   release:
     types: [published]
@@ -17,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      LUTREP_REQUIRE_PEOPLE: '1' # a release must include people detection
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,10 +43,15 @@ jobs:
           v="${TAG#v}"
           awk -v v="$v" '/^## /{p=($2==v)} p && !/^## /' CHANGELOG.md > notes.md
           body=$(gh release view "$TAG" --json body -q .body)
-          if [ -s notes.md ] && [ -z "$(echo "$body" | tr -d '[:space:]')" ]; then
+          subject=$(git log -1 --format=%s HEAD) # the tagged commit (checked out above)
+          first=$(printf '%s\n' "$body" | head -n 1 | sed 's/[[:space:]]*$//')
+          if [ ! -s notes.md ]; then
+            echo "No CHANGELOG section for $v; leaving the description as is."
+          elif [ -z "$(echo "$body" | tr -d '[:space:]')" ] || [ "$first" = "$subject" ] || [ "$first" = "${subject% (#*)}" ]; then
+            # empty, or just the commit message GitHub pre-filled: use the changelog
             gh release edit "$TAG" --notes-file notes.md
           else
-            echo "Release already has a description (or no CHANGELOG section); leaving it as is."
+            echo "Release has its own description; leaving it as is."
           fi
   installers:
     needs: release

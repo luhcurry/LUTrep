@@ -79,3 +79,19 @@ button.link:hover, .grp:hover { background: transparent; border-color: transpare
 button.done, button.done:hover { background: #2f6b46; border-color: #7bd39b; color: #e8ffe8; }
 .quality { background: #232323; border-color: #333; }
 .changed { color: #e9a23b; }
+/* 1.5: frames from several shots */
+#shotLabel { margin-top: 4px; }
+#frameStrip { margin-top: 8px; }
+.frametiles { display: flex; flex-direction: row; flex-wrap: wrap; }
+.frametile { width: 72px; margin: 0 6px 6px 0; border: 1px solid #3a3a3a; border-radius: 4px; background: #262626; }
+.frametile.active { border-color: #3aa6b9; }
+.frametile:hover { border-color: #3aa6b9; }
+.frametile img { width: 70px; height: 40px; object-fit: cover; }
+.frametile .ft { display: flex; flex-direction: row; align-items: center; padding: 1px 3px; font-size: 10px; color: #9a9a9a; }
+.frametile .ft .nm { flex: 1; overflow: hidden; }
+.frametile .auto { color: #5cc3d4; font-size: 9px; margin-left: 2px; }
+.frametile button { padding: 0 4px; font-size: 10px; margin-left: 2px; min-width: 0; }
+.framemenu { margin-top: 6px; border: 1px solid #3a3a3a; border-radius: 4px; background: #262626; padding: 3px; }
+.menuitem { display: block; width: 100%; text-align: left; background: transparent; border: none; padding: 5px 6px; }
+.menuitem:hover { background: #3aa6b9; color: #04161a; }
+.menuitem .mt { font-weight: bold; }

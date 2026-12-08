@@ -371,3 +371,90 @@ test('new engine: transport is deterministic', () => {
   const a = GL.bakeLut(GL.fit(f, r, {}), { palette: 1 }, 17), b = GL.bakeLut(GL.fit(f, r, {}), { palette: 1 }, 17);
   assert.deepEqual(Array.from(a.data), Array.from(b.data));
 });
+
+// ---------- 1.5: several footage frames, frame picking, skin detection, subject focus ----------
+const oklabDist = (lut, img, truth, mask) => { // mean Oklab distance × 100, optionally only where mask > 127
+  const out = GL.applyLutToImage(lut, img), T = GL.transfer('rec709').toLin, p = [0, 0, 0], q = [0, 0, 0];
+  let s = 0, n = 0;
+  for (let i = 0; i < out.length; i += 4) {
+    if (mask && mask[i / 4] < 128) continue;
+    GL.linToOklab(T(out[i] / 255), T(out[i + 1] / 255), T(out[i + 2] / 255), p);
+    GL.linToOklab(T(truth.data[i] / 255), T(truth.data[i + 1] / 255), T(truth.data[i + 2] / 255), q);
+    s += Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); n++;
+  }
+  return 100 * s / n;
+};
+const solid = (w, h, c) => { const d = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < d.length; i += 4) { d[i] = c[0] * 255; d[i + 1] = c[1] * 255; d[i + 2] = c[2] * 255; d[i + 3] = 255; } return { width: w, height: h, data: d, channels: 4 }; };
+
+test('several frames: pooled into one model, and the LUT fits all the shots better than one frame does', () => {
+  const a = fixture('coffee'), b = fixture('rocket');
+  const refs = [look(a), look(b)];
+  const pooled = GL.bakeLut(GL.fit([a, b], refs, {}), { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 }, 33);
+  const fromA = GL.bakeLut(GL.fit(a, refs, {}), { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 }, 33);
+  assert.equal(GL.fit([a, b], refs, {}).frameCount, 2);
+  const both = (lut) => oklabDist(lut, a, look(a)) + oklabDist(lut, b, look(b));
+  assert.ok(both(pooled) < both(fromA), `pooled ${both(pooled).toFixed(2)} vs one frame ${both(fromA).toFixed(2)}`);
+});
+
+test('several frames: a frame with weight 0 is ignored', () => {
+  const a = fixture('coffee'), r = look(fixture('astronaut'));
+  const one = GL.bakeLut(GL.fit(a, r, {}), {}, 17), two = GL.bakeLut(GL.fit([a, fixture('rocket')], r, { frameWeights: [1, 0] }), {}, 17);
+  let md = 0; for (let i = 0; i < one.data.length; i++) md = Math.max(md, Math.abs(one.data[i] - two.data[i]));
+  assert.ok(md < 0.03, 'max diff ' + md);
+});
+
+test('pickFrames: skips black, flat and title frames, keeps different ones, drops repeats', () => {
+  const title = solid(64, 36, [0, 0, 0]); for (let y = 15; y < 20; y++) for (let x = 10; x < 54; x++) { const i = (y * 64 + x) * 4; title.data[i] = title.data[i + 1] = title.data[i + 2] = 240; }
+  const c = [solid(64, 36, [0.01, 0.01, 0.01]), fixture('coffee'), solid(64, 36, [0.5, 0.5, 0.5]), title, fixture('rocket'), fixture('coffee'), fixture('astronaut')];
+  const r = GL.pickFrames(c, 6);
+  assert.deepEqual(r.picked, [1, 4, 6], JSON.stringify(r));
+  const why = Object.fromEntries(r.skipped.map((s) => [s.index, s.reason]));
+  assert.match(why[0], /dark/); assert.match(why[2], /flat/); assert.match(why[3], /title/); assert.match(why[5], /repeats/);
+  assert.equal(GL.pickFrames(c, 2).picked.length, 2);
+  // frames already in the strip aren't picked again
+  assert.deepEqual(GL.pickFrames(c, 6, [fixture('coffee')]).picked, [4, 6]);
+});
+
+function skinScene() { // left: skin patch; right: a warm wall of similar hue but darker and stronger
+  const w = 120, h = 60, img = scene(w, h, 7), skin = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (x < 30 && y > 10 && y < 50) { img.data[i] = 0.85 * 255; img.data[i + 1] = 0.62 * 255; img.data[i + 2] = 0.5 * 255; skin[y * w + x] = 255; }
+    if (x > 90 && y > 10 && y < 50) { img.data[i] = 0.62 * 255; img.data[i + 1] = 0.36 * 255; img.data[i + 2] = 0.18 * 255; }
+  }
+  return { img, skin };
+}
+test('skin detection: protects the colours that are skin in this footage, not look-alike colours', () => {
+  const { img, skin } = skinScene(), ref = look(fixture('astronaut'));
+  const masked = GL.fit(img, ref, { frameMasks: [{ skin }] }), plain = GL.fit(img, ref, {});
+  assert.ok(masked.skinS && masked.skinS.n > 150 && !masked.skinS.none);
+  assert.equal(plain.skinS, null);
+  const at = (m, s, c) => { const o = [0, 0, 0]; GL.buildGrade(m, { skin: s })(c[0], c[1], c[2], o); return o; };
+  const T = GL.transfer('rec709').toLin, lab = (c) => { const o = [0, 0, 0]; GL.linToOklab(T(c[0]), T(c[1]), T(c[2]), o); return o; };
+  const moved = (m, s, c) => { const p = lab(at(m, s, c)), q = lab(c); return Math.hypot(p[1] - q[1], p[2] - q[2]); }; // change of colour (a, b)
+  const skinC = [0.85, 0.62, 0.5], wall = [0.62, 0.36, 0.18];
+  assert.ok(moved(masked, 1, skinC) < moved(masked, 0, skinC) * 0.75, 'skin should move less with protection');
+  const wallDiff = Math.hypot(...at(masked, 1, wall).map((v, i) => v - at(masked, 0, wall)[i]));
+  assert.ok(wallDiff < 0.01, 'the wall should be graded as if unprotected, diff ' + wallDiff);
+  const wallPlain = Math.hypot(...at(plain, 1, wall).map((v, i) => v - at(plain, 0, wall)[i]));
+  assert.ok(wallPlain > wallDiff, 'without detection, the hue rule protects the wall too');
+});
+test('skin detection: when it finds no skin, skin protection leaves everything to the grade', () => {
+  const { img } = skinScene(), ref = look(fixture('astronaut'));
+  const m = GL.fit(img, ref, { frameMasks: [{ skin: new Uint8Array(img.width * img.height) }] });
+  assert.ok(m.skinS.none);
+  const a = GL.bakeLut(m, { skin: 1 }, 9), b = GL.bakeLut(m, { skin: 0 }, 9);
+  assert.deepEqual(Array.from(a.data), Array.from(b.data));
+});
+test('subject focus: the subject matches more closely when it counts more (subject found in both)', () => {
+  const a = fixture('coffee'), w = a.width, h = a.height, subj = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x > w * 0.3 && x < w * 0.7 && y > h * 0.25 && y < h * 0.75) subj[y * w + x] = 255;
+  const truth = look(a), M = { frameMasks: [{ subject: subj }], refMasks: [{ subject: subj }] };
+  const S = { scene: 1, strength: 1, tone: 1, palette: 1, brightness: 1, skin: 0 };
+  const err = (focus) => oklabDist(GL.bakeLut(GL.fit(a, truth, Object.assign({ focus }, M)), S, 33), a, truth, subj);
+  assert.ok(err(1) < err(0), `focus 1 ${err(1).toFixed(3)} vs 0 ${err(0).toFixed(3)}`);
+  // without the subject in the reference, focus does nothing
+  const one = GL.bakeLut(GL.fit(a, look(fixture('chelsea')), { frameMasks: [{ subject: subj }], focus: 1 }), {}, 9);
+  const none = GL.bakeLut(GL.fit(a, look(fixture('chelsea')), {}), {}, 9);
+  assert.deepEqual(Array.from(one.data), Array.from(none.data));
+});
