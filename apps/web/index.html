@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LUTrep — copy any colour grade into a LUT</title>
 <meta name="description" content="Free, open-source tool that copies the colour grade of any reference image onto your footage or photos. Exports .cube LUTs for Premiere, Resolve, Final Cut, CapCut, Photoshop, Affinity and darktable, or a graded full-resolution photo. Runs entirely in your browser.">
@@ -68,6 +68,7 @@
       <button data-view="split" class="tab active">Before / after</button>
       <button data-view="after" class="tab">After</button>
       <button data-view="ref" class="tab">Reference</button>
+      <span id="shotLabel" class="shot-label" hidden></span>
     </div>
     <div id="stage">
       <canvas id="canvas" width="640" height="360"></canvas>
@@ -75,6 +76,20 @@
       <div id="empty" class="muted">Add a reference and a frame to see the match</div>
       <span id="holdBadge" hidden>Before</span>
       <button id="holdBtn" type="button" hidden title="Hold to see the footage without the grade (or hold the B key)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>Hold to compare <kbd>B</kbd></button>
+    </div>
+    <div id="frameStrip" class="frame-strip" hidden>
+      <div id="frameTiles" class="frame-tiles"></div>
+      <div class="frame-add-wrap">
+        <button id="frameAdd" type="button" class="frame-add" aria-haspopup="false"><span>+</span><small id="frameAddLabel">Add frame image</small></button>
+        <div id="frameMenu" class="frame-menu" role="menu" hidden>
+          <button type="button" role="menuitem" id="addThisFrame"><strong>This frame</strong><span>The frame at your playhead</span></button>
+          <button type="button" role="menuitem" id="addAutoFrames"><strong>Pick frames for me</strong><span>6 frames from across your timeline, skipping fades and titles</span></button>
+        </div>
+      </div>
+      <span id="frameHelp" class="help web-only" tabindex="0" role="button" aria-label="Why can't I grab frames here?" aria-describedby="frameTip">?<span id="frameTip" class="tip" role="tooltip"><strong>Grabbing frames needs the panel</strong>In the Resolve and Premiere panels you can add the frame at your playhead, or let LUTrep pick frames across your timeline. Browsers can't open most camera video, so here you add stills exported from your editor.</span></span>
+      <span id="frameHint" class="frame-hint">Add frames from your other shots to get one LUT that fits them all.</span>
+      <button id="frameClear" type="button" class="link" hidden>Clear frames</button>
+      <input id="frameFileMulti" type="file" accept="image/*" multiple hidden>
     </div>
   </section>
 
@@ -132,6 +147,7 @@
 
 <script src="js/profiles.js"></script>
 <script src="js/lutrep-core.js"></script>
+<script src="js/people.js"></script>
 <script src="js/ui.js"></script>
 <script type="module" src="js/raw.js"></script>
 </body>

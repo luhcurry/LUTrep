@@ -7,6 +7,7 @@ import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync, chmodSync, exis
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchMediapipe } from './fetch-mediapipe.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -36,12 +37,27 @@ const zip = (cwd, out, items) => {
   execFileSync('zip', ['-qrX', out, ...items], { cwd });
 };
 
+// ---------------------------------------------------------------- people detection (web + Resolve)
+// MediaPipe's runtime and model are fetched at build time (not kept in git). Without them the build still works,
+// with people detection left out; set LUTREP_REQUIRE_PEOPLE=1 (release builds do) to make that an error.
+let people = null;
+try { people = await fetchMediapipe(root); console.log('✓ people detection files'); } catch (e) {
+  if (process.env.LUTREP_REQUIRE_PEOPLE === '1') throw new Error('people detection files: ' + e.message);
+  console.warn('! people detection left out: ' + e.message);
+}
+const addPeople = (dir, html) => {
+  if (people) { copy(people, join(dir, 'vendor', 'mediapipe')); return; }
+  rmSync(join(dir, 'js', 'people.js'), { force: true });
+  replaceIn(html, { '\n<script src="js/people.js"></script>': '' });
+};
+
 // ---------------------------------------------------------------- web
 const web = join(dist, 'web');
 copy(P('apps', 'web'), web);
 copyCore(join(web, 'js'));
 replaceIn(join(web, 'index.html'), { __REPO_URL__: repoUrl });
 replaceIn(join(web, 'download.html'), { __REPO_URL__: repoUrl });
+addPeople(web, join(web, 'index.html'));
 writeFileSync(join(web, '.nojekyll'), '');
 console.log('✓ web →', web);
 
@@ -57,6 +73,8 @@ copy(P('apps', 'web', 'js'), join(plugin, 'js'));
 copyCore(join(plugin, 'js'));
 replaceIn(join(plugin, 'index.html'), { __REPO_URL__: repoUrl, '\n<script type="module" src="js/raw.js"></script>': '' }); // RAW decoding is web-only
 for (const f of ['js/raw.js', 'js/download.js', 'css/download.css']) rmSync(join(plugin, f), { force: true }); // web-only files
+rmSync(join(plugin, 'vendor'), { recursive: true, force: true }); // web-only (RAW decoder); people detection is added below
+addPeople(plugin, join(plugin, 'index.html'));
 replaceIn(join(plugin, 'manifest.xml'), { '<Version>1.0.0</Version>': `<Version>${version}</Version>` });
 replaceIn(join(plugin, 'package.json'), { '"version": "1.0.0"': `"version": "${version}"` });
 const inst = P('apps', 'resolve', 'installers');

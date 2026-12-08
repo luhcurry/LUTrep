@@ -13,6 +13,7 @@ A Premiere Pro panel that copies the colour grade of any reference image onto yo
 **Option B: Adobe UXP Developer Tool** (use this if Option A doesn't work):
 1. In Premiere, turn on **Settings → Plugins → Enable developer mode**, then restart Premiere.
 2. Install the free **UXP Developer Tool** from the Creative Cloud app.
+   **Several shots:** click **+ Add** under the preview for *This frame* (move the playhead first) or *Pick frames for me*, which picks up to 6 different frames from the selected clips (or the whole sequence) and skips fades and titles. LUTrep builds one LUT that fits every frame; click a frame to preview that shot.
 3. Unzip `LUTrep-Premiere-<version>.zip`. In UXP Developer Tool, click **Add Plugin**, pick the `manifest.json` inside the unzipped folder, then click **Load**.
 
 Open the panel from **Window → UXP Plugins → LUTrep** (in some versions it's under **Window → Extensions**).

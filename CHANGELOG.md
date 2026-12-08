@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.5.0
+
+### New
+- **One LUT for a whole video.** Add frames from several shots and LUTrep builds one LUT that fits them all. The frames sit in a strip under the preview: click one to preview that shot with the same LUT ("Previewing shot 2 of 4 · one LUT for all"), remove one with ×, or use *Clear frames* to go back to one. On LUTrep's test set, a LUT made from four shots fits those shots **5% better** than a LUT made from one frame (error 4.81 vs 5.06).
+  - **Resolve and Premiere:** **+ Add** offers *This frame* (the frame at your playhead) or *Pick frames for me*, which looks across your timeline (in Premiere: the selected clips, or the whole sequence) and keeps up to 6 frames that differ from each other. It skips fades, black frames, title cards and repeats, and says what it skipped. Picked frames are marked *auto*. *Grab current frame* still starts again with a single frame.
+  - **Web version:** **Add frame image** adds stills exported from your editor. Browsers can't open most camera video, so the **?** next to it explains that grabbing frames needs the panel.
+- **Detect people** (web version and Resolve), under *Colour*. Google's MediaPipe model finds skin and people on your device; no picture leaves it.
+  - **Skin protection uses the skin it finds** instead of a range of colours, so an orange wall or a wooden table isn't treated as skin. If there are no people in the picture, nothing is held back. When the reference shows people too, skin is gently moved towards the reference's skin tone (by a capped amount).
+  - **Focus on people** makes the match care up to 4× more about the people than the background. It only works when both your footage and the reference contain people; otherwise it has no effect.
+  - On the web it downloads about 31 MB the first time you turn it on; the Resolve panel includes it (on by default).
+
+### Changed
+- The Resolve panel now loads from its own internal address instead of a file path, which lets people detection run. Panel settings (theme, open groups, engine) are reset once.
+- **Release notes** come from the changelog even when GitHub pre-fills the release description with the commit message.
+
+### Tried and left out
+- **Separating the light from the grade.** The idea: a reference shot at sunset copies its warm light as if it were part of the look. LUTrep estimated each still's light colour and removed it before matching. On a test with references shot under tungsten, shade and golden light, it made no difference (3 references: 5.26 vs 5.26; and the engine already handles lit references almost as well as normal ones: 6.54 vs 6.58). With several stills under normal light it made matches worse (5.42 vs 5.22). So it wasn't included.
+- **Clicking on the preview to mark the subject.** Focus needs the subject marked in the reference too, which made it fiddly; people detection covers the common case.
+
+### Not yet
+- **People detection in Premiere** needs a native add-on (a UXP Hybrid plugin, Premiere 26.2+). It can ship inside the same Premiere plugin, so you'd still install one thing. It needs Adobe's Hybrid Plugin SDK, which is only available after signing in to the Adobe Developer Console.
+
+### For developers
+- `fit()` accepts an array of footage frames (`frameWeights`), skin and subject masks (`frameMasks`, `refMasks`) and `focus`. New `pickFrames()` chooses frames for a video.
+- The test set adds a four-shot video test (`shots1` / `shotsAll`); `npm test` checks that a LUT from every shot beats one from a single frame.
+- `tools/fetch-mediapipe.mjs` downloads the MediaPipe runtime (hash-pinned) and model at build time; release, Pages and installer builds fail without them (`LUTREP_REQUIRE_PEOPLE=1`).
+
 ## 1.4.1
 
 ### Changed
@@ -39,7 +66,7 @@
 ### Changed
 - *Match type* now starts at 10% (was 20%). Both engines matched references from different scenes better there.
 - **The match score usually reads lower than in 1.3.** It measures how close your colours get to the reference's, *including its content*, and the new engine deliberately copies less content. The test-set errors above are the better guide.
-- **Credits** in the README now list every library, method, data source and tool LUTrep uses.
+- **Credits** in the README now list the libraries and tools LUTrep uses.
 
 ### Tried and left out
 - **Automatic Match type from how well your stills agree.** On the test set, stills sharing one grade but showing different content disagree about as much as ungraded photos, and raising Match type made results worse. So LUTrep only flags a clearly odd still instead.
@@ -47,7 +74,7 @@
 - With **one** reference from a different scene, the new engine still doesn't beat "no grade" on average on this demanding test set (6.58 vs 6.04). Multi mode does (5.22).
 
 ### Credits for this release
-- Sliced optimal transport / iterative distribution transfer: F. Pitié, A. Kokaram and R. Dahyot. Smoothing transport into a field: H. Alghamdi and R. Dahyot; normalised convolution: H. Knutsson and C.-F. Westin. Error-function inverse: M. Giles. Test image: SpaceX (public domain). Full list in the README's Credits.
+- Test image: SpaceX (public domain). Libraries and tools are listed in the README's Credits.
 
 ## 1.3.0
 
