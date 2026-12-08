@@ -5,12 +5,16 @@
   const host = window.lutrepHost || null;
   const $ = (id) => document.getElementById(id);
 
-  const MAIN = CC.SLIDERS.main.map((d) => Object.assign({ fmt: (v) => CC.formatSlider(d, v) }, d));
-  const ADV = CC.SLIDERS.advanced.map((d) => Object.assign({ fmt: (v) => CC.formatSlider(d, v) }, d));
+  const ALL = CC.SLIDERS.main.concat(CC.SLIDERS.advanced).map((d) => Object.assign({ fmt: (v) => CC.formatSlider(d, v) }, d));
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('lutrep.' + k); return v == null ? d : v; } catch (_) { return d; } },
+    set(k, v) { try { localStorage.setItem('lutrep.' + k, v); } catch (_) {} },
+  };
 
   const state = {
     settings: Object.assign({}, CC.DEFAULTS, { exposure: 0 }),
-    ref: null, refName: 'reference', frame: null, model: null, lut: null,
+    refs: [], refMode: 'single', refView: 0, // refs: [{img, url, name, weight}]
+    frame: null, model: null, lut: null, lutSize: 33,
     before: null, after: null, view: 'split', split: 0.5,
     display: 'rec709', frameBlob: null, frameName: 'photo',
     raw: null, // {camera, width, height, autoEv} when the photo is a camera RAW file
@@ -20,7 +24,7 @@
   // ------------------------------------------------------------ setup
   const sel = $('profile');
   for (const p of CC.listProfiles()) { const o = document.createElement('option'); o.value = p.key; o.textContent = p.label; sel.appendChild(o); }
-  sel.addEventListener('change', refit);
+  sel.addEventListener('change', () => { if (sel.value === 'rec709' && !state.raw) setSlider('exposure', 0); updateExposureSlider(); refit(); });
 
   function makeSlider(def, parent) {
     const wrap = document.createElement('div'); wrap.className = 'slider';
@@ -36,23 +40,38 @@
     def.input = input; def.show = show; show();
     parent.appendChild(wrap);
   }
-  MAIN.forEach((d) => makeSlider(d, $('sliders')));
-  ADV.forEach((d) => makeSlider(d, $('advSliders')));
+  // sliders, in folding groups (open/closed state remembered)
+  for (const grp of CC.SLIDER_GROUPS) {
+    const det = document.createElement('details');
+    det.className = 'group'; det.dataset.group = grp.key;
+    det.innerHTML = '<summary></summary>';
+    det.querySelector('summary').textContent = grp.label;
+    for (const k of grp.keys) makeSlider(ALL.find((d) => d.key === k), det);
+    $('groups').appendChild(det);
+  }
+  document.querySelectorAll('details.group').forEach((det) => {
+    det.open = store.get('group.' + det.dataset.group, det.dataset.group === 'output' ? '0' : '1') === '1';
+    det.addEventListener('toggle', () => store.set('group.' + det.dataset.group, det.open ? '1' : '0'));
+  });
+  const sizeSel = $('lutSize');
+  sizeSel.value = store.get('lutSize', '33') === '65' ? '65' : '33';
+  state.lutSize = +sizeSel.value;
+  sizeSel.addEventListener('change', () => { state.lutSize = +sizeSel.value; store.set('lutSize', sizeSel.value); });
   $('resetBtn').addEventListener('click', () => {
     Object.assign(state.settings, CC.DEFAULTS, { exposure: state.raw ? state.raw.autoEv : 0 });
-    [...MAIN, ...ADV].forEach((d) => { d.input.value = state.settings[d.key]; d.show(); });
+    ALL.forEach((d) => { d.input.value = state.settings[d.key]; d.show(); });
     refit();
   });
   function setSlider(key, value) {
-    const d = [...MAIN, ...ADV].find((x) => x.key === key);
+    const d = ALL.find((x) => x.key === key);
     state.settings[key] = value;
     if (d && d.input) { d.input.value = value; d.show(); }
   }
   function updateExposureSlider() {
-    const d = ADV.find((x) => x.key === 'exposure');
+    const d = ALL.find((x) => x.key === 'exposure');
     if (!d || !d.input) return;
     const wrap = d.input.parentElement;
-    wrap.hidden = state.display === 'srgb' && !state.raw; // exposure only applies to log video and RAW photos
+    wrap.hidden = state.raw ? false : (state.display === 'srgb' || inputProfile() === 'rec709'); // only for log video and RAW photos
     wrap.querySelector('label').textContent = state.raw ? 'Exposure (RAW)' : d.label;
   }
 
@@ -73,15 +92,58 @@
     return { width: w, height: h, data: d.data, channels: 4 };
   }
 
+  // ------------------------------------------------------------ references (Single or Multi)
+  const MAX_REFS = 6, WEIGHTS = [1, 2, 0.5];
+  const activeRefs = () => (state.refMode === 'multi' ? state.refs.filter((r) => r.weight > 0) : state.refs.slice(0, 1).map((r) => Object.assign({}, r, { weight: 1 })));
+  const refName = () => { const r = state.refs[0]; if (!r) return 'reference'; return state.refMode === 'multi' && state.refs.length > 1 ? r.name + '_+' + (state.refs.length - 1) : r.name; };
+  async function readRef(blob, name) {
+    return { img: await decode(blob, previewSize()), url: URL.createObjectURL(blob), name: (name || 'reference').replace(/\.[^.]+$/, ''), weight: 1 };
+  }
   async function setReference(blob, name) {
     try {
-      state.ref = await decode(blob, previewSize());
-      state.refName = (name || 'reference').replace(/\.[^.]+$/, '');
-      const t = $('refThumb'); t.src = URL.createObjectURL(blob); t.hidden = false; $('refHint').hidden = true;
+      const r = await readRef(blob, name);
+      if (state.refMode === 'multi') {
+        if (state.refs.length >= MAX_REFS) { msg('Up to ' + MAX_REFS + ' stills. Remove one to add another.', 'err'); return; }
+        state.refs.push(r); state.refView = state.refs.length - 1;
+      } else {
+        state.refs.forEach((x, i) => { if (i === 0) URL.revokeObjectURL(x.url); });
+        state.refs[0] = r; state.refView = 0;
+      }
       msg('');
-      refit();
+      renderRefs(); refit();
     } catch (e) { msg('Could not read that image: ' + e.message, 'err'); }
   }
+  function renderRefs() {
+    const multi = state.refMode === 'multi';
+    document.querySelectorAll('#refModeSeg button').forEach((b) => { const on = b.dataset.refmode === state.refMode; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
+    $('refDrop').hidden = multi; $('refStrip').hidden = !multi; $('refMultiHint').hidden = !multi;
+    const first = state.refs[0];
+    const t = $('refThumb'); t.hidden = !first; $('refHint').hidden = !!first; if (first) t.src = first.url;
+    const tiles = $('refTiles'); tiles.textContent = '';
+    state.refs.forEach((r, i) => {
+      const tile = document.createElement('div');
+      tile.className = 'ref-tile' + (i === state.refView ? ' active' : '') + (r.weight ? '' : ' off');
+      tile.tabIndex = 0; tile.title = r.name + ' (click to view)';
+      tile.innerHTML = '<img alt=""><div class="row2"><span>Still ' + (i + 1) + '</span><button type="button" class="w"></button></div><button type="button" class="x" aria-label="Remove still">×</button>';
+      tile.querySelector('img').src = r.url;
+      const w = tile.querySelector('.w');
+      w.textContent = r.weight ? r.weight + '×' : 'off'; w.title = 'Weight: how much this still counts. Click to change.';
+      w.addEventListener('click', (e) => { e.stopPropagation(); const k = WEIGHTS.indexOf(r.weight); r.weight = k < 0 || k === WEIGHTS.length - 1 ? (r.weight === 0 ? 1 : 0) : WEIGHTS[k + 1]; renderRefs(); refit(); });
+      tile.querySelector('.x').addEventListener('click', (e) => { e.stopPropagation(); URL.revokeObjectURL(r.url); state.refs.splice(i, 1); state.refView = Math.max(0, Math.min(state.refView, state.refs.length - 1)); renderRefs(); refit(); });
+      const view = () => { state.refView = i; renderRefs(); setView('ref'); };
+      tile.addEventListener('click', view);
+      tile.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); view(); } });
+      tiles.appendChild(tile);
+    });
+    $('refAdd').hidden = state.refs.length >= MAX_REFS;
+  }
+  function setRefMode(mode) {
+    state.refMode = mode === 'multi' ? 'multi' : 'single';
+    store.set('refMode', state.refMode);
+    if (state.refMode === 'single') state.refView = 0;
+    renderRefs(); refit();
+  }
+  document.querySelectorAll('#refModeSeg button').forEach((b) => b.addEventListener('click', () => setRefMode(b.dataset.refmode)));
   async function setFrame(blob, label, fromFile) {
     if (fromFile && window.LUTrepRaw && window.LUTrepRaw.isRawName(label)) return setRawFrame(blob, label);
     if (fromFile && !window.LUTrepRaw && /\.(arw|cr2|cr3|nef|dng|raf|orf|rw2|pef|srw)$/i.test(label || '')) {
@@ -123,7 +185,13 @@
   }
 
   // reference: click / drop / paste
-  $('refFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) setReference(f, f.name); });
+  $('refFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) setReference(f, f.name); e.target.value = ''; });
+  $('refFileMulti').addEventListener('change', async (e) => { for (const f of [...e.target.files]) await setReference(f, f.name); e.target.value = ''; });
+  const add = $('refAdd');
+  ['dragenter', 'dragover'].forEach((ev) => add.addEventListener(ev, (e) => { e.preventDefault(); add.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => add.addEventListener(ev, (e) => { e.preventDefault(); add.classList.remove('over'); }));
+  add.addEventListener('drop', async (e) => { for (const f of [...e.dataTransfer.files].filter((x) => x.type.startsWith('image/'))) await setReference(f, f.name); });
+  add.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('refFileMulti').click(); } });
   const drop = $('refDrop');
   ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
@@ -131,7 +199,7 @@
   drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('refFile').click(); } });
   window.addEventListener('paste', (e) => {
     const item = [...(e.clipboardData || {}).items || []].find((i) => i.type.startsWith('image/'));
-    if (item) { e.preventDefault(); setReference(item.getAsFile(), 'pasted reference'); }
+    if (item) { e.preventDefault(); setReference(item.getAsFile(), 'pasted still'); }
   });
   // frame: file or drop on preview
   $('frameFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) setFrame(f, f.name, true); });
@@ -304,12 +372,17 @@
 
   // ------------------------------------------------------------ matching
   function refit() {
-    if (!state.ref || !state.frame) { updateButtons(); return; }
+    const refs = activeRefs();
+    if (!refs.length || !state.frame) {
+      state.model = null; state.lut = null; state.after = null; $('quality').hidden = true;
+      draw(); updateButtons(); return;
+    }
     try {
-      state.model = CC.fit(state.frame, state.ref, { profile: inputProfile(), exposure: state.settings.exposure, display: state.display });
+      state.model = CC.fit(state.frame, refs.map((r) => r.img), { weights: refs.map((r) => r.weight), profile: inputProfile(), exposure: state.settings.exposure, display: state.display });
       rebuild();
     } catch (e) { msg('Match failed: ' + e.message, 'err'); }
   }
+  let qTimer = null;
   function rebuild() {
     if (!state.model) return;
     state.lut = CC.bakeLut(state.model, state.settings, 33);
@@ -317,6 +390,18 @@
     state.before = CC.applyLutToImage(conv, state.frame);
     state.after = CC.applyLutToImage(state.lut, state.frame);
     draw(); updateButtons();
+    clearTimeout(qTimer); qTimer = setTimeout(showQuality, 250); // the report waits until you stop dragging
+  }
+  function showQuality() {
+    if (!state.model || !state.lut) return;
+    const q = CC.lutQuality(state.lut, state.model), s = CC.matchScore(state.model, state.lut);
+    const n = state.model.refCount || 1;
+    $('qScore').textContent = s ? 'Colours ' + Math.round(Math.max(0, s.closer) * 100) + '% closer to the reference' + (n > 1 ? 's' : '') : '';
+    $('qScoreNote').textContent = (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied, not the content.' : '');
+    const list = $('qList'); list.textContent = '';
+    const items = q.warnings.length ? q.warnings : [{ level: 'ok', text: 'No problems found: smooth, no banding risk, no hue jumps.' }];
+    for (const w of items) { const li = document.createElement('li'); li.className = w.level; li.textContent = w.text; list.appendChild(li); }
+    $('quality').hidden = false;
   }
 
   // ------------------------------------------------------------ preview
@@ -327,12 +412,13 @@
   }
   function draw() {
     const v = state.view;
-    $('empty').hidden = !!(v === 'ref' ? state.ref : state.after);
+    const ref = state.refs[state.refMode === 'multi' ? state.refView : 0];
+    $('empty').hidden = !!(v === 'ref' ? ref : state.after);
     divider.hidden = !(v === 'split' && state.after);
     if (v === 'ref') {
-      if (!state.ref) return;
-      canvas.width = state.ref.width; canvas.height = state.ref.height;
-      g.putImageData(new ImageData(new Uint8ClampedArray(state.ref.data), state.ref.width, state.ref.height), 0, 0);
+      if (!ref) return;
+      canvas.width = ref.img.width; canvas.height = ref.img.height;
+      g.putImageData(new ImageData(new Uint8ClampedArray(ref.img.data), ref.img.width, ref.img.height), 0, 0);
       return;
     }
     if (!state.after) { g.clearRect(0, 0, canvas.width, canvas.height); return; }
@@ -350,10 +436,12 @@
     const s = Math.min(sr.width / cw, sr.height / ch), dw = cw * s, ox = (sr.width - dw) / 2;
     divider.style.left = (ox + dw * state.split) + 'px';
   }
-  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
-    state.view = t.dataset.view; draw();
-  }));
+  function setView(v) {
+    state.view = v;
+    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.view === v));
+    draw();
+  }
+  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setView(t.dataset.view)));
   let dragging = false;
   divider.addEventListener('pointerdown', (e) => { dragging = true; divider.setPointerCapture(e.pointerId); });
   divider.addEventListener('pointerup', () => { dragging = false; });
@@ -375,8 +463,10 @@
   function msg(text, kind) { const m = $('msg'); m.textContent = text; m.className = 'small ' + (kind || 'muted'); }
   function cubeText() {
     // For RAW photos, export a LUT for ordinary sRGB images (what photo editors apply LUTs to), not LUTrep's internal RAW encoding.
-    const lut = state.raw ? CC.bakeLut(state.model, state.settings, 33, { inputProfile: 'rec709' }) : state.lut;
-    return CC.toCube(lut, 'LUTrep - ' + state.refName + (state.display === 'srgb' ? ' (sRGB)' : ''));
+    const size = state.lutSize || 33;
+    const lut = state.raw ? CC.bakeLut(state.model, state.settings, size, { inputProfile: 'rec709' })
+      : size === 33 ? state.lut : CC.bakeLut(state.model, state.settings, size);
+    return CC.toCube(lut, 'LUTrep - ' + refName() + (state.display === 'srgb' ? ' (sRGB)' : '') + (size !== 33 ? ' ' + size : ''));
   }
   function download(text, name) {
     const a = document.createElement('a');
@@ -386,9 +476,9 @@
 
   $('applyBtn').addEventListener('click', async () => {
     if (!state.lut) return;
-    if (!host) { download(cubeText(), 'LUTrep_' + state.refName + (state.display === 'srgb' ? '_sRGB' : '')); msg(state.display === 'srgb' ? 'LUT downloaded. The step-by-step guides show how to load it in your photo editor.' : 'LUT downloaded — load it on a node in your editor.', 'ok'); return; }
+    if (!host) { download(cubeText(), 'LUTrep_' + refName() + (state.display === 'srgb' ? '_sRGB' : '')); msg(state.display === 'srgb' ? 'LUT downloaded. The step-by-step guides show how to load it in your photo editor.' : 'LUT downloaded — load it on a node in your editor.', 'ok'); return; }
     msg('Applying…');
-    const r = await host.applyLut(cubeText(), state.refName);
+    const r = await host.applyLut(cubeText(), refName());
     msg(r.ok ? `Grade applied to node 1 of “${r.clip}”.` : r.error, r.ok ? 'ok' : 'err');
   });
   $('xmpBtn').addEventListener('click', async () => {
@@ -396,15 +486,15 @@
     try {
       // Lightroom/Camera Raw apply looks to their own rendering of the photo, in sRGB: bake a display LUT (max 32 points).
       const lut = CC.bakeLut(state.model, state.settings, 32, { inputProfile: 'rec709' });
-      const xmp = await CC.toAdobeProfile(lut, { name: 'LUTrep - ' + state.refName, group: 'LUTrep' });
-      saveBlob(new Blob([xmp], { type: 'application/rdf+xml' }), 'LUTrep_' + state.refName + '.xmp');
+      const xmp = await CC.toAdobeProfile(lut, { name: 'LUTrep - ' + refName(), group: 'LUTrep' });
+      saveBlob(new Blob([xmp], { type: 'application/rdf+xml' }), 'LUTrep_' + refName() + '.xmp');
       msg('Lightroom profile saved. In Lightroom Classic: Develop → Profile Browser → + → Import Profiles. It appears under “LUTrep”, with an Amount slider.', 'ok');
     } catch (e) { msg('Could not create the Lightroom profile: ' + e.message, 'err'); }
   });
   $('exportBtn').addEventListener('click', async () => {
     if (!state.lut) return;
-    if (!host) { download(cubeText(), 'LUTrep_' + state.refName); return; }
-    const r = await host.saveCube(cubeText(), 'LUTrep_' + state.refName);
+    if (!host) { download(cubeText(), 'LUTrep_' + refName()); return; }
+    const r = await host.saveCube(cubeText(), 'LUTrep_' + refName());
     if (r.ok) msg('Saved ' + r.file, 'ok'); else if (!r.canceled) msg(r.error, 'err');
   });
 
@@ -444,6 +534,8 @@
     $('applyBtn').textContent = 'Download LUT';
     $('exportBtn').hidden = true;
   }
+  state.refMode = store.get('refMode', 'single') === 'multi' ? 'multi' : 'single';
+  renderRefs(); updateExposureSlider();
   const ver = $('verLink'); if (ver && CC.VERSION) ver.textContent = 'v' + CC.VERSION + ' · What\'s new';
 
   // start in the mode from the link (#photo) or the last one used

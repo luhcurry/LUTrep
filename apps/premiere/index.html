@@ -12,12 +12,20 @@
 <div id="updateBar" class="update hidden"></div>
 
 <div class="section">
-  <div class="h"><span class="n">1</span>Reference</div>
-  <div class="row">
-    <button id="refBtn" class="secondary">Choose image…</button>
-    <div id="refName" class="muted small grow">The look you want (PNG or JPEG screenshot)</div>
+  <div class="row"><div class="h grow"><span class="n">1</span>Reference</div>
+    <div class="seg"><button id="modeSingle" class="segb active">Single</button><button id="modeMulti" class="segb">Multi</button></div></div>
+  <div id="singleBox">
+    <div class="row">
+      <button id="refBtn" class="secondary">Choose image…</button>
+      <div id="refName" class="muted small grow">The look you want (PNG or JPEG screenshot)</div>
+    </div>
+    <img id="refThumb" class="thumb hidden">
   </div>
-  <img id="refThumb" class="thumb hidden">
+  <div id="multiBox" class="hidden">
+    <div id="refList"></div>
+    <button id="addRefBtn" class="secondary">Add still…</button>
+    <div class="muted small hint">Add 2–6 stills that share the look (same film or photographer). What they have in common is treated as the grade. Click a weight to make a still count more or less.</div>
+  </div>
 </div>
 
 <div class="section">
@@ -45,9 +53,17 @@
 
 <div class="section">
   <div class="row"><div class="h grow"><span class="n">3</span>Tweak the look</div><button id="resetBtn" class="link">Reset</button></div>
-  <div id="sliders"></div>
-  <button id="advToggle" class="link">Show advanced ▸</button>
-  <div id="advSliders" class="hidden"></div>
+  <div id="groups"></div>
+  <button class="grp" data-group="output">▸ Output</button>
+  <div class="grpbody hidden" data-body="output">
+    <div class="label">LUT size</div>
+    <select id="lutSize"><option value="33">33-point (standard)</option><option value="65">65-point (high precision)</option></select>
+  </div>
+  <div id="quality" class="quality hidden">
+    <div id="qScore" class="qscore"></div>
+    <div id="qNote" class="muted small"></div>
+    <div id="qList"></div>
+  </div>
 </div>
 
 <div class="section footer">

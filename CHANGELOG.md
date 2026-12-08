@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0
+
+### New
+- **Multi reference.** Switch the Reference step from **Single** to **Multi** and add 2–6 stills that share a look, such as frames from the same film. What the stills have in common is treated as the grade; what only one of them shows is treated as content. On LUTrep's test set, three references copy a look **12% more accurately** than one. Click a still's weight (1×, 2×, 0.5×, off) to make it count more or less. Works in the web version and both panels.
+- **Quality report** under the sliders: how much closer your colours got to the reference, plus plain-language warnings about banding risk, hue jumps and clipping. It only checks the colours your footage actually contains.
+- **65-point LUTs.** Choose 33-point (standard) or 65-point (high precision) under **Output**.
+
+### Changed
+- **Settings are grouped** into Match, Tone, Colour and Output. Each group folds away and remembers whether it was open. Exposure now only appears when it applies (log footage and RAW photos).
+- **Smoother LUTs.** Tone reversals, where a brighter input gave a darker output, are now repaired automatically before export. They are the main cause of banding.
+- **Softer highlights and saturated colours.** Bright areas roll off smoothly instead of clipping, and very saturated colours ease into the edge of the colour range instead of hitting it with a visible kink.
+
+### For developers
+- **Test set and benchmark** (`npm run bench`): four known looks on four photos. `npm test` now fails if a change makes the match worse.
+- Honest finding from the test set: with **one** reference from a *different* scene, the default settings land slightly further from the true look than no grade at all on these four very different photos. The tone match is the main cause; lowering *Contrast & tone* to about 25% helps. Improving this is a goal for 1.4.
+
 ## 1.2.2
 
 ### New

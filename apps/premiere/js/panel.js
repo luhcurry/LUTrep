@@ -7,8 +7,13 @@
 
   const state = {
     settings: Object.assign({}, GL.DEFAULTS, { exposure: 0 }),
-    ref: null, refName: 'reference', frame: null, model: null, lut: null,
+    refs: [], refMode: 'single', refView: 0, // refs: [{img, thumb, name, weight}]
+    frame: null, model: null, lut: null, lutSize: 33,
     views: { before: null, after: null, ref: null }, view: 'after',
+  };
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('lutrep.' + k); return v == null ? d : v; } catch (_) { return d; } },
+    set(k, v) { try { localStorage.setItem('lutrep.' + k, v); } catch (_) {} },
   };
 
   function msg(text, kind) { const m = $('msg'); m.textContent = text || ''; m.className = 'small ' + (kind || 'muted'); }
@@ -18,7 +23,12 @@
   const sel = $('profile');
   for (const p of GL.listProfiles()) { const o = document.createElement('option'); o.value = p.key; o.textContent = p.label; sel.appendChild(o); }
   sel.value = 'rec709';
-  sel.addEventListener('change', () => refit());
+  function updateExposure() { // exposure only applies to log footage
+    const d = defs.find((x) => x.def.key === 'exposure'); if (!d) return;
+    if (sel.value === 'rec709' && state.settings.exposure) { state.settings.exposure = 0; d.input.value = 0; d.update(); }
+    show(d.input.parentNode, sel.value !== 'rec709');
+  }
+  sel.addEventListener('change', () => { updateExposure(); refit(); });
 
   const defs = [];
   function makeSlider(def, parent) {
@@ -41,12 +51,24 @@
     input.addEventListener('input', onChange); input.addEventListener('change', onChange);
     d.update(); defs.push(d); parent.appendChild(wrap);
   }
-  GL.SLIDERS.main.forEach((d) => makeSlider(d, $('sliders')));
-  GL.SLIDERS.advanced.forEach((d) => makeSlider(d, $('advSliders')));
-  $('advToggle').addEventListener('click', () => {
-    const adv = $('advSliders'), open = adv.classList.contains('hidden');
-    show(adv, open); $('advToggle').textContent = open ? 'Hide advanced ▾' : 'Show advanced ▸';
+  // sliders in folding groups (open/closed remembered)
+  for (const grp of GL.SLIDER_GROUPS) {
+    const b = document.createElement('button'); b.className = 'grp'; b.setAttribute('data-group', grp.key);
+    const body = document.createElement('div'); body.className = 'grpbody'; body.setAttribute('data-body', grp.key);
+    for (const k of grp.keys) makeSlider(GL.sliderDef(k), body);
+    $('groups').appendChild(b); $('groups').appendChild(body);
+  }
+  document.querySelectorAll('.grp').forEach((b) => {
+    const key = b.getAttribute('data-group'), label = key === 'output' ? 'Output' : GL.SLIDER_GROUPS.find((g) => g.key === key).label;
+    const body = document.querySelector('[data-body="' + key + '"]');
+    const set = (open) => { show(body, open); b.textContent = (open ? '▾ ' : '▸ ') + label; store.set('group.' + key, open ? '1' : '0'); };
+    set(store.get('group.' + key, key === 'output' ? '0' : '1') === '1');
+    b.addEventListener('click', () => set(body.classList.contains('hidden')));
   });
+  const sizeSel = $('lutSize');
+  sizeSel.value = store.get('lutSize', '33') === '65' ? '65' : '33';
+  state.lutSize = Number(sizeSel.value);
+  sizeSel.addEventListener('change', () => { state.lutSize = Number(sizeSel.value); store.set('lutSize', sizeSel.value); });
   $('resetBtn').addEventListener('click', () => {
     Object.assign(state.settings, GL.DEFAULTS, { exposure: 0 });
     defs.forEach((d) => { d.input.value = state.settings[d.def.key]; d.update(); });
@@ -59,19 +81,52 @@
   // ------------------------------------------------------------ images
   function load(bytes) { return codec.downscale(codec.decode(bytes), 640); }
 
-  $('refBtn').addEventListener('click', async () => {
+  // ------------------------------------------------------------ references (Single or Multi)
+  const MAX_REFS = 6, WEIGHTS = [1, 2, 0.5];
+  const activeRefs = () => (state.refMode === 'multi' ? state.refs.filter((r) => r.weight > 0) : state.refs.slice(0, 1).map((r) => Object.assign({}, r, { weight: 1 })));
+  const refName = () => { const r = state.refs[0]; if (!r) return 'reference'; return state.refMode === 'multi' && state.refs.length > 1 ? r.name + '_+' + (state.refs.length - 1) : r.name; };
+  async function pickRef(replaceFirst) {
     const r = await host.pickImage();
     if (!r.ok) { if (!r.canceled) msg(r.error, 'err'); return; }
     try {
-      state.ref = load(r.bytes);
-      state.refName = (r.name || 'reference').replace(/\.[^.]+$/, '');
-      $('refName').textContent = r.name;
-      const t = codec.downscale(state.ref, 360);
-      $('refThumb').src = codec.toDataUrl(t.data, t.width, t.height); show($('refThumb'), true);
-      state.views.ref = null;
-      refit();
+      const img = load(r.bytes), t = codec.downscale(img, 360);
+      const ref = { img, thumb: codec.toDataUrl(t.data, t.width, t.height), name: (r.name || 'reference').replace(/\.[^.]+$/, ''), weight: 1 };
+      if (replaceFirst) { state.refs[0] = ref; state.refView = 0; }
+      else { if (state.refs.length >= MAX_REFS) { msg('Up to ' + MAX_REFS + ' stills. Remove one to add another.', 'err'); return; } state.refs.push(ref); state.refView = state.refs.length - 1; }
+      state.views.ref = null; msg('');
+      renderRefs(); refit();
     } catch (e) { msg('Could not read that image: ' + e.message, 'err'); }
-  });
+  }
+  function renderRefs() {
+    const multi = state.refMode === 'multi';
+    $('modeSingle').classList.toggle('active', !multi); $('modeMulti').classList.toggle('active', multi);
+    show($('singleBox'), !multi); show($('multiBox'), multi);
+    const first = state.refs[0];
+    $('refName').textContent = first ? first.name : 'The look you want (PNG or JPEG screenshot)';
+    if (first) $('refThumb').src = first.thumb; show($('refThumb'), !!first);
+    const list = $('refList'); while (list.firstChild) list.removeChild(list.firstChild);
+    state.refs.forEach((r, i) => {
+      const row = document.createElement('div'); row.className = 'refrow' + (i === state.refView ? ' active' : '');
+      const img = document.createElement('img'); img.src = r.thumb; row.appendChild(img);
+      const name = document.createElement('div'); name.className = 'name small' + (r.weight ? '' : ' muted'); name.textContent = r.name; row.appendChild(name);
+      const w = document.createElement('button'); w.textContent = r.weight ? r.weight + '×' : 'off'; w.title = 'How much this still counts';
+      w.addEventListener('click', () => { const k = WEIGHTS.indexOf(r.weight); r.weight = k < 0 || k === WEIGHTS.length - 1 ? (r.weight === 0 ? 1 : 0) : WEIGHTS[k + 1]; renderRefs(); refit(); });
+      const x = document.createElement('button'); x.textContent = '×'; x.title = 'Remove';
+      x.addEventListener('click', () => { state.refs.splice(i, 1); state.refView = Math.max(0, Math.min(state.refView, state.refs.length - 1)); state.views.ref = null; renderRefs(); refit(); });
+      img.addEventListener('click', () => { state.refView = i; state.views.ref = null; renderRefs(); setView('ref'); });
+      row.appendChild(w); row.appendChild(x); list.appendChild(row);
+    });
+    $('addRefBtn').disabled = state.refs.length >= MAX_REFS;
+  }
+  function setRefMode(mode) {
+    state.refMode = mode; store.set('refMode', mode);
+    if (mode === 'single') state.refView = 0;
+    state.views.ref = null; renderRefs(); refit();
+  }
+  $('modeSingle').addEventListener('click', () => setRefMode('single'));
+  $('modeMulti').addEventListener('click', () => setRefMode('multi'));
+  $('refBtn').addEventListener('click', () => pickRef(true));
+  $('addRefBtn').addEventListener('click', () => pickRef(false));
 
   async function setFrame(bytes, label) {
     try {
@@ -95,11 +150,26 @@
 
   // ------------------------------------------------------------ matching
   function refit() {
-    if (!state.ref || !state.frame) { updateButtons(); return; }
+    const refs = activeRefs();
+    if (!refs.length || !state.frame) {
+      state.model = null; state.lut = null; state.views.after = null; show($('quality'), false);
+      draw(); updateButtons(); return;
+    }
     try {
-      state.model = GL.fit(state.frame, state.ref, { profile: sel.value, exposure: state.settings.exposure });
+      state.model = GL.fit(state.frame, refs.map((r) => r.img), { weights: refs.map((r) => r.weight), profile: sel.value, exposure: state.settings.exposure });
       rebuild();
     } catch (e) { msg('Match failed: ' + e.message, 'err'); }
+  }
+  let qTimer = null;
+  function showQuality() {
+    if (!state.model || !state.lut) return;
+    const q = GL.lutQuality(state.lut, state.model), s = GL.matchScore(state.model, state.lut), n = state.model.refCount || 1;
+    $('qScore').textContent = s ? 'Colours ' + Math.round(Math.max(0, s.closer) * 100) + '% closer to the reference' + (n > 1 ? 's' : '') : '';
+    $('qNote').textContent = (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied.' : '');
+    const list = $('qList'); while (list.firstChild) list.removeChild(list.firstChild);
+    const items = q.warnings.length ? q.warnings : [{ level: 'ok', text: 'No problems found: smooth, no banding risk, no hue jumps.' }];
+    for (const w of items) { const d = document.createElement('div'); d.className = 'qitem small ' + w.level; d.textContent = '• ' + w.text; list.appendChild(d); }
+    show($('quality'), true);
   }
   function rebuild() {
     if (!state.model) return;
@@ -109,30 +179,37 @@
     state.views.before = codec.toDataUrl(GL.applyLutToImage(conv, small), small.width, small.height);
     state.views.after = codec.toDataUrl(GL.applyLutToImage(state.lut, small), small.width, small.height);
     draw(); updateButtons();
+    clearTimeout(qTimer); qTimer = setTimeout(showQuality, 300);
   }
 
   // ------------------------------------------------------------ preview
   function draw() {
-    if (state.view === 'ref' && state.ref && !state.views.ref) {
-      const r = codec.downscale(state.ref, PREVIEW_MAX); state.views.ref = codec.toDataUrl(r.data, r.width, r.height);
+    const ref = state.refs[state.refMode === 'multi' ? state.refView : 0];
+    if (state.view === 'ref' && ref && !state.views.ref) {
+      const r = codec.downscale(ref.img, PREVIEW_MAX); state.views.ref = codec.toDataUrl(r.data, r.width, r.height);
     }
     const src = state.views[state.view];
     show($('preview'), !!src); show($('empty'), !src);
     if (src) $('preview').src = src;
   }
-  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
-    state.view = t.getAttribute('data-view'); draw();
-  }));
+  function setView(v) {
+    state.view = v;
+    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.getAttribute('data-view') === v));
+    draw();
+  }
+  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setView(t.getAttribute('data-view'))));
 
   // ------------------------------------------------------------ actions
   function updateButtons() { const ready = !!state.lut; $('applyBtn').disabled = !ready; $('exportBtn').disabled = !ready; }
-  const cubeText = () => GL.toCube(state.lut, 'LUTrep - ' + state.refName);
+  const cubeText = () => {
+    const size = state.lutSize || 33, lut = size === 33 ? state.lut : GL.bakeLut(state.model, state.settings, size);
+    return GL.toCube(lut, 'LUTrep - ' + refName() + (size !== 33 ? ' ' + size : ''));
+  };
 
   $('applyBtn').addEventListener('click', async () => {
     if (!state.lut) return;
     msg('Saving look…');
-    const r = await host.applyLut(cubeText(), state.refName, { autoApply: $('autoApply').checked });
+    const r = await host.applyLut(cubeText(), refName(), { autoApply: $('autoApply').checked });
     if (!r.ok) { msg(r.error, 'err'); return; }
     if (r.applied > 0) { msg(`Added to ${r.applied} clip${r.applied > 1 ? 's' : ''} as a Lumetri Color effect. LUT saved to ${r.file}`, 'ok'); return; }
     msg('LUT saved (path copied to clipboard): ' + r.file +
@@ -141,7 +218,7 @@
   });
   $('exportBtn').addEventListener('click', async () => {
     if (!state.lut) return;
-    const r = await host.saveCube(cubeText(), 'LUTrep_' + state.refName);
+    const r = await host.saveCube(cubeText(), 'LUTrep_' + refName());
     if (r.ok) msg('Saved ' + r.file, 'ok'); else if (!r.canceled) msg(r.error, 'err');
   });
 
@@ -152,7 +229,8 @@
     c.textContent = s.ok ? '● ' + s.clip : s.error;
   }
   poll(); setInterval(poll, 5000);
-  updateButtons();
+  state.refMode = store.get('refMode', 'single') === 'multi' ? 'multi' : 'single';
+  renderRefs(); updateExposure(); updateButtons();
 
   // ------------------------------------------------------------ update check (once per session; sends nothing about you)
   (async () => {

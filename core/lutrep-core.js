@@ -136,7 +136,7 @@
   }
 
   /** Samples up to maxSamples pixels, converts with `convert`, returns Oklab arrays. */
-  function sampleOklab(img, convert, maxSamples, toLin) {
+  function sampleOklab(img, convert, maxSamples, toLin, codes) {
     const box = detectBars(img);
     const W = box.x1 - box.x0, H = box.y1 - box.y0;
     const stride = Math.max(1, Math.floor(Math.sqrt((W * H) / (maxSamples || 60000))));
@@ -145,6 +145,7 @@
     for (let y = box.y0; y < box.y1; y += stride) {
       for (let x = box.x0; x < box.x1; x += stride) {
         get(x, y, px);
+        if (codes) codes.push(px[0], px[1], px[2]);
         convert(px[0], px[1], px[2], d);
         linToOklab(toLin(d[0]), toLin(d[1]), toLin(d[2]), lab);
         Ls.push(lab[0]); As.push(lab[1]); Bs.push(lab[2]);
@@ -270,8 +271,9 @@
     opts = opts || {};
     const display = transfer(opts.display).key;
     const convert = makeConverter(opts.profile, opts.exposure, display);
-    const S = sampleOklab(frame, convert, 60000, transfer(display).toLin);
-    const R = sampleOklab(ref, makeConverter('rec709', 0, display), 60000, transfer(display).toLin);
+    const codes = [];
+    const S = sampleOklab(frame, convert, 60000, transfer(display).toLin, codes);
+    const R = sampleRefs(Array.isArray(ref) ? ref : [ref], opts.weights, display);
     const cdfS = buildCdf(S.L), cdfR = buildCdf(R.L);
     const qS = quantiles(S.L), qR = quantiles(R.L);
     const muS = mean(S.L), muR = mean(R.L);
@@ -281,9 +283,89 @@
       cdfS, qR, qS, muS, muR, sdS, sdR,
       zS: zoneStats(S, cdfS), zR: zoneStats(R, cdfR),
       nS: neutralTints(S, cdfS), nR: neutralTints(R, cdfR),
-      bars: R.bars,
+      bars: R.bars, refCount: R.count,
+      score: scoreSamples(codes, R),
       summary: { srcMeanL: muS, refMeanL: muR, srcContrast: sdS, refContrast: sdR },
     };
+  }
+
+  /**
+   * Samples several reference stills into one pool. Each still gets a share of the samples in proportion
+   * to its weight (equal by default), so a large still doesn't outvote a small one. What the stills have
+   * in common (the grade) is reinforced; what only one of them shows (its content) is diluted.
+   */
+  function sampleRefs(refs, weights, display) {
+    if (!refs.length) throw new Error('LUTrep: no reference image');
+    const w = refs.map((_, i) => Math.max(0, weights && weights[i] != null ? +weights[i] : 1));
+    const wsum = w.reduce((a, b) => a + b, 0) || refs.length;
+    const conv = makeConverter('rec709', 0, display), toL = transfer(display).toLin;
+    const L = [], A = [], B = [];
+    let bars = null;
+    refs.forEach((img, i) => {
+      if (!w[i] && wsum) return;
+      const n = Math.max(2000, Math.round(60000 * (w[i] || 1) / wsum));
+      const r = sampleOklab(img, conv, n, toL);
+      if (!bars) bars = r.bars;
+      // trim to the share so each still counts as intended, whatever its size
+      const k = Math.min(r.L.length, n), step = r.L.length / k;
+      for (let j = 0; j < k; j++) { const q = Math.floor(j * step); L.push(r.L[q]); A.push(r.a[q]); B.push(r.b[q]); }
+    });
+    return { L: Float64Array.from(L), a: Float64Array.from(A), b: Float64Array.from(B), bars, count: refs.length };
+  }
+
+  // ---------- match score ----------
+  // Sliced Wasserstein distance in Oklab: project both colour clouds onto fixed directions, sort, compare.
+  const SCORE_N = 4000;
+  const SCORE_DIRS = (() => {
+    const out = [], n = 48, g = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < n; i++) {
+      const y = 1 - (i + 0.5) * 2 / n, r = Math.sqrt(1 - y * y), t = g * i;
+      out.push([y, r * Math.cos(t), r * Math.sin(t)]); // L, a, b
+    }
+    return out;
+  })();
+  function subsample3(arrs, n) {
+    const len = arrs[0].length, k = Math.min(n, len), out = new Float64Array(k * 3), step = len / k;
+    for (let j = 0; j < k; j++) { const q = Math.floor(j * step); out[j * 3] = arrs[0][q]; out[j * 3 + 1] = arrs[1][q]; out[j * 3 + 2] = arrs[2][q]; }
+    return out;
+  }
+  function scoreSamples(codes, R) {
+    const n = codes.length / 3, k = Math.min(SCORE_N, n), step = n / k, c = new Float32Array(k * 3);
+    for (let j = 0; j < k; j++) { const q = Math.floor(j * step) * 3; c[j * 3] = codes[q]; c[j * 3 + 1] = codes[q + 1]; c[j * 3 + 2] = codes[q + 2]; }
+    return { codes: c, ref: subsample3([R.L, R.a, R.b], SCORE_N) };
+  }
+  function slicedDistance(P, Q) {
+    const np = P.length / 3, nq = Q.length / 3, K = 128, pp = new Float64Array(np), qq = new Float64Array(nq);
+    let total = 0;
+    for (const d of SCORE_DIRS) {
+      for (let i = 0; i < np; i++) pp[i] = P[i * 3] * d[0] + P[i * 3 + 1] * d[1] + P[i * 3 + 2] * d[2];
+      for (let i = 0; i < nq; i++) qq[i] = Q[i * 3] * d[0] + Q[i * 3 + 1] * d[1] + Q[i * 3 + 2] * d[2];
+      pp.sort(); qq.sort();
+      let s = 0;
+      for (let j = 0; j < K; j++) { const t = (j + 0.5) / K; s += Math.abs(pp[Math.floor(t * np)] - qq[Math.floor(t * nq)]); }
+      total += s / K;
+    }
+    return 100 * total / SCORE_DIRS.length;
+  }
+  /**
+   * How close the graded footage's colours are to the reference's, before and after the LUT.
+   * Returns {before, after, closer} where closer is the share of the gap the LUT closed (0..1, can be < 0).
+   * Note: with "different scene" matches, a perfect score isn't the goal; it's a comparison tool.
+   */
+  function matchScore(model, lut) {
+    const sc = model.score; if (!sc) return null;
+    const conv = makeConverter(model.profile, model.exposure, model.display), toL = transfer(model.display).toLin;
+    const n = sc.codes.length / 3, before = new Float64Array(n * 3), after = new Float64Array(n * 3);
+    const d = [0, 0, 0], o = [0, 0, 0], lab = [0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      const r = sc.codes[i * 3], g = sc.codes[i * 3 + 1], b = sc.codes[i * 3 + 2];
+      conv(r, g, b, d); linToOklab(toL(d[0]), toL(d[1]), toL(d[2]), lab);
+      before[i * 3] = lab[0]; before[i * 3 + 1] = lab[1]; before[i * 3 + 2] = lab[2];
+      sampleLut(lut, r, g, b, o); linToOklab(toL(o[0]), toL(o[1]), toL(o[2]), lab);
+      after[i * 3] = lab[0]; after[i * 3 + 1] = lab[1]; after[i * 3 + 2] = lab[2];
+    }
+    const b0 = slicedDistance(before, sc.ref), a0 = slicedDistance(after, sc.ref);
+    return { before: b0, after: a0, closer: b0 > 1e-3 ? 1 - a0 / b0 : 1 };
   }
 
   // ---------- grade construction ----------
@@ -333,8 +415,17 @@
     if (xs.length < 2) { xs.length = 0; ys.length = 0; xs.push(0, 1); ys.push(0, 1); }
     const raw = monotoneCurve(xs, ys);
     const N = 256, lut1d = new Float64Array(N);
-    for (let k = 0; k < N; k++) { const L = k / (N - 1); lut1d[k] = clamp(L + o.tone * (raw(L) - L), 0, 1.02); }
+    for (let k = 0; k < N; k++) { const L = k / (N - 1); lut1d[k] = Math.max(0, L + o.tone * (raw(L) - L)); }
     for (let k = 1; k < N; k++) if (lut1d[k] < lut1d[k - 1]) lut1d[k] = lut1d[k - 1];
+    // highlight shoulder: if the curve overshoots white, roll it off smoothly from SHOULDER up instead of clipping
+    const top = lut1d[N - 1], SHOULDER = 0.82;
+    if (top > 1) {
+      const p = (top - SHOULDER) / (1 - SHOULDER);
+      for (let k = 0; k < N; k++) if (lut1d[k] > SHOULDER) {
+        const t = (lut1d[k] - SHOULDER) / (top - SHOULDER);
+        lut1d[k] = SHOULDER + (1 - SHOULDER) * (1 - Math.pow(1 - t, p));
+      }
+    }
     const tone = (L) => { const x = clamp(L, 0, 1) * (N - 1), i = Math.min(N - 2, Math.floor(x)); return lerp(lut1d[i], lut1d[i + 1], x - i); };
 
     // ---- colour, model 1 ("look"): per-zone tint from near-neutral pixels + overall saturation
@@ -350,16 +441,23 @@
     const Ts = [0, 1, 2].map((z) => mkl(zIn[z].C, model.zR[z].C, o.stretchMin, o.stretchMax));
     const w = [0, 0, 0], lab = [0, 0, 0], lin = [0, 0, 0];
 
+    // Soft gamut compression: colours inside KNEE of the way to the gamut edge are untouched; beyond that,
+    // chroma is eased in smoothly so saturated colours approach the edge without a visible kink.
+    const KNEE = 0.8, inGamut = (v) => v[0] >= -1e-4 && v[1] >= -1e-4 && v[2] >= -1e-4 && v[0] <= 1.0001 && v[1] <= 1.0001 && v[2] <= 1.0001;
     function gamutMap(L, a, b, out) {
-      oklabToLin(L, a, b, out);
-      if (out[0] >= -1e-4 && out[1] >= -1e-4 && out[2] >= -1e-4 && out[0] <= 1.0001 && out[1] <= 1.0001 && out[2] <= 1.0001) return out;
-      let lo = 0, hi = 1;
-      for (let it = 0; it < 14; it++) {
+      L = clamp(L, 0, 1);
+      oklabToLin(L, a / KNEE, b / KNEE, out);
+      if (inGamut(out)) return oklabToLin(L, a, b, out); // well inside: untouched
+      // find the edge: largest t with (L, a·t, b·t) in gamut
+      let lo = 0, hi = 1 / KNEE;
+      for (let it = 0; it < 16; it++) {
         const t = (lo + hi) / 2; oklabToLin(L, a * t, b * t, out);
-        const ok = out[0] >= 0 && out[1] >= 0 && out[2] >= 0 && out[0] <= 1 && out[1] <= 1 && out[2] <= 1;
-        if (ok) lo = t; else hi = t;
+        if (inGamut(out)) lo = t; else hi = t;
       }
-      oklabToLin(L, a * lo, b * lo, out);
+      const x = 1 / Math.max(lo, 1e-6); // how far towards the edge, 1 = on it
+      const y = KNEE + (1 - KNEE) * Math.tanh((x - KNEE) / (1 - KNEE));
+      const s = Math.min(1, y / x);
+      oklabToLin(L, a * s, b * s, out);
       out[0] = clamp(out[0], 0, 1); out[1] = clamp(out[1], 0, 1); out[2] = clamp(out[2], 0, 1);
       return out;
     }
@@ -404,6 +502,7 @@
    */
   function bakeLut(model, settings, size, opts) {
     size = size || 33;
+    const repair = !(opts && opts.repair === false);
     const inProfile = (opts && opts.inputProfile) || model.profile;
     const convert = makeConverter(inProfile, inProfile === model.profile ? model.exposure : 0, model.display);
     const grade = buildGrade(model, settings);
@@ -415,7 +514,114 @@
       grade(d[0], d[1], d[2], o);
       lut[i++] = o[0]; lut[i++] = o[1]; lut[i++] = o[2];
     }
-    return { size, data: lut };
+    const out = { size, data: lut };
+    out.repaired = repair ? repairMonotone(out) : 0;
+    return out;
+  }
+
+  // ---------- LUT quality ----------
+  /** Pool-adjacent-violators: closest non-decreasing sequence (least squares), in place. Returns #changed. */
+  function isotonic(v) {
+    const n = v.length, val = new Float64Array(n), wt = new Float64Array(n), len = new Int32Array(n);
+    let m = 0;
+    for (let i = 0; i < n; i++) {
+      val[m] = v[i]; wt[m] = 1; len[m] = 1; m++;
+      while (m > 1 && val[m - 2] > val[m - 1]) {
+        const w = wt[m - 2] + wt[m - 1];
+        val[m - 2] = (val[m - 2] * wt[m - 2] + val[m - 1] * wt[m - 1]) / w; wt[m - 2] = w; len[m - 2] += len[m - 1]; m--;
+      }
+    }
+    let k = 0, changed = 0;
+    for (let j = 0; j < m; j++) for (let t = 0; t < len[j]; t++, k++) { if (Math.abs(v[k] - val[j]) > 1e-7) changed++; v[k] = val[j]; }
+    return changed;
+  }
+  /**
+   * Tone-reversal repair: along each input axis, the matching output channel must never go down
+   * (a brighter red input never gives a darker red output). Reversals are the main cause of banding.
+   * Fixed with the smallest possible change. Returns the number of grid values adjusted.
+   */
+  function repairMonotone(lut) {
+    const S = lut.size, d = lut.data, line = new Float64Array(S), stride = [3, S * 3, S * S * 3];
+    let changed = 0;
+    for (let c = 0; c < 3; c++) {
+      for (let u = 0; u < S; u++) for (let v = 0; v < S; v++) {
+        const base = c === 0 ? (v * S * S + u * S) * 3 : c === 1 ? (v * S * S + u) * 3 : (v * S + u) * 3;
+        let bad = false;
+        for (let i = 0; i < S; i++) { line[i] = d[base + i * stride[c] + c]; if (i && line[i] < line[i - 1] - 1e-6) bad = true; }
+        if (!bad) continue;
+        changed += isotonic(line);
+        for (let i = 0; i < S; i++) d[base + i * stride[c] + c] = line[i];
+      }
+    }
+    return changed;
+  }
+  function lutToOklab(lut, toL) {
+    const d = lut.data, n = d.length / 3, out = new Float32Array(n * 3), lab = [0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      linToOklab(toL(d[i * 3]), toL(d[i * 3 + 1]), toL(d[i * 3 + 2]), lab);
+      out[i * 3] = lab[0]; out[i * 3 + 1] = lab[1]; out[i * 3 + 2] = lab[2];
+    }
+    return out;
+  }
+  /**
+   * Checks a finished LUT against the plain camera conversion (same footage, no grade) and reports:
+   * - banding risk: places where the grade stretches neighbouring colours far apart (8-bit steps become visible)
+   * - hue flips: neighbouring colours whose hue jumps although it didn't before the grade
+   * - clipping: colours pushed to pure black/white or a primary that weren't near it before
+   * Returns {stretch, hueFlips, clipped, repaired, warnings: [{level, text}]}.
+   */
+  function lutQuality(lut, model) {
+    const S = lut.size, toL = transfer(model.display).toLin;
+    const conv = bakeConversionLut(model.profile, model.exposure, S, model.display);
+    const G = lutToOklab(lut, toL), C = lutToOklab(conv, toL);
+    // only judge the colours this footage actually contains (the corners of every grid cell it touches)
+    const used = new Uint8Array(S * S * S);
+    if (model.score) {
+      const c = model.score.codes, n1 = S - 1;
+      for (let k = 0; k < c.length; k += 3) {
+        const x = Math.min(n1 - 1, Math.floor(clamp(c[k], 0, 1) * n1)), y = Math.min(n1 - 1, Math.floor(clamp(c[k + 1], 0, 1) * n1)), z = Math.min(n1 - 1, Math.floor(clamp(c[k + 2], 0, 1) * n1));
+        for (let dz = 0; dz < 2; dz++) for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) used[((z + dz) * S + y + dy) * S + x + dx] = 1;
+      }
+    } else used.fill(1);
+    const ratios = [], step = [1, S, S * S];
+    let flips = 0, pairs = 0;
+    const hue = (A, i) => Math.atan2(A[i * 3 + 2], A[i * 3 + 1]);
+    const chroma = (A, i) => Math.hypot(A[i * 3 + 1], A[i * 3 + 2]);
+    const dist = (A, i, j) => Math.hypot(A[i * 3] - A[j * 3], A[i * 3 + 1] - A[j * 3 + 1], A[i * 3 + 2] - A[j * 3 + 2]);
+    const dh = (x, y) => { let e = Math.abs(x - y); if (e > Math.PI) e = 2 * Math.PI - e; return e; };
+    for (let z = 0; z < S; z++) for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const i = (z * S + y) * S + x, pos = [x, y, z];
+      if (!used[i]) continue;
+      for (let ax = 0; ax < 3; ax++) {
+        if (pos[ax] === S - 1 || !used[i + step[ax]]) continue;
+        const j = i + step[ax], dc = dist(C, i, j);
+        pairs++;
+        if (dc > 4e-3) ratios.push(dist(G, i, j) / dc);
+        if (chroma(G, i) > 0.06 && chroma(G, j) > 0.06 && chroma(C, i) > 0.03 && chroma(C, j) > 0.03 &&
+            dh(hue(G, i), hue(G, j)) > 1.05 && dh(hue(C, i), hue(C, j)) < 0.35) flips++;
+      }
+    }
+    ratios.sort((a, b) => a - b);
+    const stretch = ratios.length ? ratios[Math.floor(ratios.length * 0.999)] : 1;
+    let clipped = 0, usedN = 0;
+    const d = lut.data, e = conv.data, n = d.length / 3;
+    for (let i = 0; i < n; i++) {
+      if (!used[i]) continue;
+      usedN++;
+      let now = false, before = false;
+      for (let c = 0; c < 3; c++) {
+        if (d[i * 3 + c] <= 0.001 || d[i * 3 + c] >= 0.999) now = true;
+        if (e[i * 3 + c] <= 0.02 || e[i * 3 + c] >= 0.98) before = true;
+      }
+      if (now && !before) clipped++;
+    }
+    const clipShare = clipped / Math.max(1, usedN), warnings = [];
+    if (stretch > 3) warnings.push({ level: 'warn', text: 'Banding risk: the look stretches some of your colours ' + stretch.toFixed(1) + '\u00d7 apart, so smooth gradients may show steps. Lower Strength or Copy palette.' });
+    else if (stretch > 2.2) warnings.push({ level: 'info', text: 'Strong look: some colours are stretched ' + stretch.toFixed(1) + '\u00d7. Check gradients such as skies.' });
+    if (flips > pairs * 0.002) warnings.push({ level: 'warn', text: 'Hue jumps: some neighbouring colours change hue sharply. Lower Copy palette.' });
+    if (clipShare > 0.08) warnings.push({ level: 'info', text: Math.round(clipShare * 100) + '% of colours are pushed to the edge (clipped). Lower Contrast & tone or Saturation if detail goes missing.' });
+    if (lut.repaired) warnings.push({ level: 'ok', text: 'Fixed ' + lut.repaired + ' small tone reversals automatically.' });
+    return { stretch, hueFlips: flips, clipped: clipShare, repaired: lut.repaired || 0, warnings };
   }
 
   /** Conversion only (no grade), e.g. for the "before" view of log footage. */
@@ -761,6 +967,13 @@
       { key: 'exposure', label: 'Exposure (log footage)', min: -3, max: 5, step: 0.1, unit: 'stops', refit: true },
     ],
   };
+  /** How the sliders are grouped in every panel (keys refer to SLIDERS). */
+  const SLIDER_GROUPS = [
+    { key: 'match', label: 'Match', keys: ['strength', 'scene'] },
+    { key: 'tone', label: 'Tone', keys: ['tone', 'brightness', 'exposure'] },
+    { key: 'colour', label: 'Colour', keys: ['colour', 'palette', 'saturation', 'skin'] },
+  ];
+  const sliderDef = (key) => SLIDERS.main.concat(SLIDERS.advanced).find((d) => d.key === key);
   function formatSlider(def, v) {
     if (def.unit === 'pct') return Math.round(v * 100) + '%';
     if (def.unit === 'mult') return v.toFixed(2) + '×';
@@ -769,8 +982,8 @@
   }
 
   const api = {
-    SLIDERS, formatSlider, VERSION: '1.2.2',
-    listProfiles, makeConverter, fit, buildGrade, bakeLut, bakeConversionLut, toCube, identityLut,
+    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.3.0', LUT_SIZES: [33, 65],
+    listProfiles, makeConverter, fit, buildGrade, bakeLut, repairMonotone, lutQuality, matchScore, bakeConversionLut, toCube, identityLut,
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,
     RAW_SCALE, rawEncodeTable, rawToImage, rawAutoExposure, gradeRawRows, lutLookup,

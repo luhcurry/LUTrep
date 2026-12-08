@@ -26,11 +26,23 @@
 <main>
   <section class="step">
     <h2><span class="n">1</span> Reference</h2>
+    <div id="refModeSeg" class="seg" role="radiogroup" aria-label="Reference mode">
+      <button type="button" data-refmode="single" role="radio" title="Match one reference image">Single</button>
+      <button type="button" data-refmode="multi" role="radio" title="Combine 2–6 stills from the same film or photographer for a more reliable match">Multi</button>
+    </div>
     <label id="refDrop" class="drop" tabindex="0">
       <input id="refFile" type="file" accept="image/*" hidden>
       <img id="refThumb" alt="" hidden>
       <span id="refHint">Drop, click or paste (Ctrl/⌘+V) a screenshot of the look you want</span>
     </label>
+    <div id="refStrip" class="ref-strip" hidden>
+      <div id="refTiles" class="ref-tiles"></div>
+      <label id="refAdd" class="ref-add" tabindex="0" title="Add a still (drop, click or paste)">
+        <input id="refFileMulti" type="file" accept="image/*" multiple hidden>
+        <span>+</span><small>Add still</small>
+      </label>
+    </div>
+    <p id="refMultiHint" class="muted small" hidden>Add 2–6 stills that share the look (same film, same photographer). What they have in common is treated as the grade; what differs is treated as content. Click a still's weight to make it count more or less.</p>
   </section>
 
   <section class="step">
@@ -67,11 +79,21 @@
 <aside class="side">
   <section class="step">
     <h2><span class="n">3</span> Tweak the look <button id="resetBtn" class="link">Reset</button></h2>
-    <div id="sliders"></div>
-    <details>
-      <summary>Advanced</summary>
-      <div id="advSliders"></div>
+    <div id="groups"></div>
+    <details class="group" id="outputGroup" data-group="output">
+      <summary>Output</summary>
+      <label class="field">LUT size
+        <select id="lutSize">
+          <option value="33">33-point (standard)</option>
+          <option value="65">65-point (high precision, larger file)</option>
+        </select>
+      </label>
+      <p class="muted small">65-point LUTs follow strong looks more closely in apps that use simpler LUT maths. Previews always use 33.</p>
     </details>
+    <div id="quality" class="quality" hidden>
+      <div class="q-score"><span id="qScore"></span><span id="qScoreNote" class="muted"></span></div>
+      <ul id="qList"></ul>
+    </div>
   </section>
 
 <p class="small muted about" id="aboutVideo">Everything runs in your browser — your images never leave your device. Load the downloaded LUT in Premiere (Lumetri → Creative → Look), Final Cut (Custom LUT effect), CapCut (Adjust → LUT), Resolve or After Effects.</p>
