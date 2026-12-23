@@ -318,3 +318,41 @@ details.group[open] > summary::before { transform: rotate(45deg); }
 .check input { margin-top: 2px; accent-color: var(--teal); }
 .check span { display: flex; flex-direction: column; gap: 2px; }
 .check small { color: var(--muted); font-size: 11px; line-height: 1.35; }
+
+/* ================================================================== 1.6: looks (templates and palettes) */
+#refKindSeg { margin-bottom: 10px; }
+.look-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; max-height: 262px; overflow-y: auto; padding: 2px; }
+.look-group { grid-column: 1 / -1; margin: 4px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.look-tile { position: relative; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; cursor: pointer; text-align: left; }
+.look-tile .lt-prev { display: block; width: 100%; aspect-ratio: 16 / 9; height: auto; background: var(--surround, #111); }
+.look-tile.no-prev .lt-prev { display: none; }
+.look-tile .lt-strip { display: flex; height: 8px; }
+.look-tile.no-prev .lt-strip { height: 36px; }
+.look-tile .lt-strip i { display: block; min-width: 3px; }
+.look-tile .lt-name { padding: 4px 6px 5px; font-size: 11.5px; line-height: 1.25; color: var(--text); }
+.look-tile .x { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 99px; border: none; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; line-height: 18px; padding: 0; cursor: pointer; }
+.look-tile .x:hover { background: var(--accent); color: #1a1408; }
+.look-tile:hover, .look-tile:focus-visible { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal), 0 0 16px var(--glow-t2); outline: none; }
+.look-tile.active { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal), 0 0 14px var(--glow-t2); }
+.look-tile.active .lt-name { font-weight: 600; }
+.palette-box { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.palette-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.palette-head strong { font-size: 13px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+.swatch { width: 34px; height: 34px; border-radius: 8px; border: 1px solid rgba(255,255,255,.18); padding: 0; cursor: pointer; box-shadow: none; position: relative; }
+.swatch.accent { width: 24px; height: 24px; align-self: center; border-radius: 6px; }
+.swatch.active { outline: 2px solid var(--teal); outline-offset: 2px; }
+.swatch:hover { outline: 2px solid var(--teal); outline-offset: 2px; }
+.swatch.add { background: none; border: 1.5px dashed var(--drop-line); color: var(--muted); font-size: 16px; }
+.swatch.add:hover { background: var(--teal); color: var(--on-teal); border-style: solid; }
+.swatch-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.swatch-edit input[type="color"] { width: 36px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+.swatch-edit input[type="text"], #lookName { width: 92px; font: inherit; font-size: 12.5px; font-family: ui-monospace, monospace; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); }
+#lookName { width: auto; flex: 1; font-family: inherit; }
+.seg.seg-sm button { padding: 4px 9px; font-size: 12px; }
+
+/* 1.6: per-shot balance */
+.balance-row { display: flex; align-items: center; gap: 6px; flex-basis: 100%; font-size: 12px; color: var(--text); cursor: pointer; margin-top: 2px; }
+.balance-row small { color: var(--muted); font-size: 11.5px; }
+.balance-row input { accent-color: var(--accent, #3aa6b9); }
+.frame-tile .bal { font-size: 10px; color: var(--muted); }

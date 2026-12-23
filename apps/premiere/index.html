@@ -13,7 +13,9 @@
 
 <div class="section">
   <div class="row"><div class="h grow"><span class="n">1</span>Reference</div>
-    <div class="seg"><button id="modeSingle" class="segb active">Single</button><button id="modeMulti" class="segb">Multi</button></div></div>
+    <div class="seg"><button id="kindImage" class="segb active" title="Match the look of a reference image">Image</button><button id="kindLook" class="segb" title="Pick a ready-made look, or build a colour palette">Look</button></div></div>
+  <div id="imageBox">
+  <div class="row"><div class="grow"></div><div class="seg"><button id="modeSingle" class="segb active">Single</button><button id="modeMulti" class="segb">Multi</button></div></div>
   <div id="singleBox">
     <div class="row">
       <button id="refBtn" class="secondary">Choose image…</button>
@@ -25,6 +27,24 @@
     <div id="refList"></div>
     <button id="addRefBtn" class="secondary">Add still…</button>
     <div class="muted small hint">Add 2–6 stills that share the look (same film or photographer). What they have in common is treated as the grade. Click a weight to make a still count more or less.</div>
+  </div>
+  </div>
+  <div id="lookBox" class="hidden">
+    <div id="lookGrid" class="lookgrid"></div>
+    <div id="paletteBox" class="palbox hidden">
+      <div class="row"><div id="paletteName" class="grow small strong">Palette</div><div class="muted small">Click a colour to change it</div></div>
+      <div id="swatches" class="swatches"></div>
+      <div id="swatchEdit" class="row gap hidden">
+        <input id="swHex" type="text" maxlength="7" class="hexin">
+        <div class="seg"><button id="roleDom" class="segb">Dominant</button><button id="roleAcc" class="segb">Accent</button></div>
+        <button id="swRemove" class="link">Remove</button>
+      </div>
+      <div class="row gap">
+        <button id="paletteBtn" class="secondary" title="Take the main colours of an image as a palette">Extract from image…</button>
+        <button id="lookSave" class="secondary">Save as my look</button>
+      </div>
+      <div id="lookSaveRow" class="row gap hidden"><input id="lookName" type="text" maxlength="40" class="grow" placeholder="Name for this look"><button id="lookSaveOk" class="primary">Save</button></div>
+    </div>
   </div>
 </div>
 
@@ -56,6 +76,9 @@
     <div class="row gap">
       <button id="frameAdd" class="secondary">+ Add</button>
       <button id="frameClear" class="link hidden">Clear frames</button>
+    </div>
+    <div id="balanceRow" class="row hidden" title="Evens out exposure and white balance between your shots before the shared look. Each selected clip gets its own LUT with its correction built in.">
+      <input id="balanceBox" type="checkbox"><span class="small"><b>Even out shots</b> <span id="balanceNote" class="muted">exposure and white balance, per clip</span></span>
     </div>
     <div id="frameMenu" class="framemenu hidden">
       <button id="addThisFrame" class="menuitem"><div class="mt">This frame</div><div class="muted small">The frame at your playhead</div></button>

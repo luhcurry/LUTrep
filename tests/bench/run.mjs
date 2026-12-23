@@ -7,6 +7,9 @@
 //   multi   : like cross, but with three different reference photos that share the look
 //   shots1 / shotsAll : the four photos as four shots of one video, references = the other three photos with the
 //             look; error over all four shots with a LUT made from one frame (each in turn) vs from all four
+//   drift / driftBal : one scene filmed as four shots whose exposure and white balance drift (darker, warmer,
+//             cooler and brighter); every shot should end up like the graded original. One LUT from all four shots,
+//             without vs with per-shot balance (each shot's correction, then the shared LUT)
 import { createRequire } from 'node:module';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LOOKS, applyLook } from './looks.mjs';
@@ -28,11 +31,13 @@ function dist(a, b) {
   }
   return 100 * s / n;
 }
+// display-linear gains for the drifting shots: as filmed, 0.7 stop darker, warmer, cooler and a little brighter
+const DRIFT = [[1, 1, 1], [0.62, 0.62, 0.62], [1.18, 1, 0.8], [1.05, 1.15, 1.45]];
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
 export function runBench(engine) {
   const E = engine ? { engine } : {};
-  const none = [], same = [], cross = [], multi = [], score = [], shots1 = [], shotsAll = [];
+  const none = [], same = [], cross = [], multi = [], score = [], shots1 = [], shotsAll = [], drift = [], driftBal = [];
   for (const [lookName, fn] of Object.entries(LOOKS)) {
     for (const name of NAMES) {
       const src = IMG[name], truth = applyLook(fn, src).data;
@@ -54,9 +59,17 @@ export function runBench(engine) {
       const overShots = (lut) => mean(frames.map((f, i) => dist(GL.applyLutToImage(lut, f), truths[i])));
       for (const f of frames) shots1.push(overShots(GL.bakeLut(GL.fit(f, others, {}), E, 33)));
       shotsAll.push(overShots(GL.bakeLut(GL.fit(frames, others, {}), E, 33)));
+      // one scene, four shots with exposure / white balance drift
+      const small = codec.downscale(src, 320), smallTruth = applyLook(fn, small).data;
+      const drifted = DRIFT.map((g) => GL.applyCdlToImage({ slope: g.map((x) => Math.pow(x, 1 / 2.4)), offset: [0, 0, 0], power: [1, 1, 1] }, small));
+      const plain = GL.bakeLut(GL.fit(drifted, others, {}), E, 33);
+      drift.push(mean(drifted.map((f) => dist(GL.applyLutToImage(plain, f), smallTruth))));
+      const bal = GL.balanceShots(drifted.map((f) => [f])).shots, even = drifted.map((f, i) => GL.applyCdlToImage(bal[i].cdl, f));
+      const balLut = GL.bakeLut(GL.fit(even, others, {}), E, 33);
+      driftBal.push(mean(even.map((f) => dist(GL.applyLutToImage(balLut, f), smallTruth))));
     }
   }
-  return { none: mean(none), same: mean(same), cross: mean(cross), multi: mean(multi), score: mean(score), shots1: mean(shots1), shotsAll: mean(shotsAll) };
+  return { none: mean(none), same: mean(same), cross: mean(cross), multi: mean(multi), score: mean(score), shots1: mean(shots1), shotsAll: mean(shotsAll), drift: mean(drift), driftBal: mean(driftBal) };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -73,6 +86,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(`  match score (gap closed) ${(r.score * 100).toFixed(1)}%`);
   console.log(`  4 shots, LUT from 1 frame   ${r.shots1.toFixed(2)}`);
   console.log(`  4 shots, LUT from all 4     ${r.shotsAll.toFixed(2)}`);
+  console.log(`  drifting shots, one LUT     ${r.drift.toFixed(2)}`);
+  console.log(`  drifting shots, balanced    ${r.driftBal.toFixed(2)}`);
   if (process.argv.includes('--write')) {
     writeFileSync(new URL('./baseline.json', import.meta.url), JSON.stringify({ version: GL.VERSION, ...r }, null, 2) + '\n');
     console.log('baseline saved');

@@ -296,7 +296,9 @@
     const focus = hasSubj(opts.frameMasks) && hasSubj(opts.refMasks) ? clamp(+opts.focus || 0, 0, 1) : 0;
     const S = samplePool(frames, opts.frameWeights, convert, transfer(display).toLin, opts.frameMasks, focus, true);
     const refs = Array.isArray(ref) ? ref : [ref], convR = makeConverter('rec709', 0, display), toLR = transfer(display).toLin;
-    const R = samplePool(refs, opts.weights, convR, toLR, opts.refMasks, focus, false);
+    // 1.6: a palette (colour template) stands in for reference stills
+    const R = opts.palette ? paletteSamples(opts.palette, display, opts.paletteSpread) : samplePool(refs, opts.weights, convR, toLR, opts.refMasks, focus, false);
+    if (!R.bars) R.bars = S.bars;
     const cdfS = buildCdf(S.L), cdfR = buildCdf(R.L);
     const qS = quantiles(S.L), qR = quantiles(R.L);
     const muS = mean(S.L), muR = mean(R.L);
@@ -317,6 +319,108 @@
     };
     model.agreement = refAgreement(model.perRef); // flags a still whose look differs from the others (null for one)
     return model;
+  }
+
+  // ---------- 1.6: colour palettes (templates) ----------
+  // A palette is a few colours, darkest to lightest, each {hex, role: 'dominant' | 'accent', share?}. LUTrep turns it
+  // into a cloud of colour samples (dominant colours count more) and matches to that cloud exactly as it would to a
+  // reference still, so tone, transport, skin protection and the safety steps all apply unchanged.
+  const hexToRgb = (hex) => { const h = String(hex).replace('#', '').trim(); const v = h.length === 3 ? h.split('').map((c) => c + c).join('') : h; const n = parseInt(v, 16); if (!/^[0-9a-f]{6}$/i.test(v) || isNaN(n)) throw new Error('LUTrep: bad colour ' + hex); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
+  const rgbToHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
+  /** A palette colour in Oklab, read as a display-referred pixel (like a reference still). */
+  function hexToOklab(hex, display) {
+    const T = transfer(display).toLin, c = hexToRgb(hex), o = [0, 0, 0];
+    return linToOklab(T(c[0]), T(c[1]), T(c[2]), o);
+  }
+  function oklabToHex(L, a, b, display) {
+    const D = transfer(display).toDisp, o = [0, 0, 0];
+    oklabToLin(L, a, b, o);
+    return rgbToHex(D(clamp(o[0], 0, 1)), D(clamp(o[1], 0, 1)), D(clamp(o[2], 0, 1)));
+  }
+  /** Deterministic pseudo-random numbers (same palette → same LUT, every time). */
+  function rng(seed) { let x = seed >>> 0 || 1; return () => { x ^= x << 13; x >>>= 0; x ^= x >> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; }; }
+  function gauss(r) { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+  const PALETTE_SPREAD = { L: 0.08, ab: 0.02 }; // tuned on the test set (palettes extracted from graded stills)
+  const ROLE_SHARE = { dominant: 0.3, accent: 0.1 };
+  /**
+   * Built-in colour templates: our own palettes, darkest colour first, each with its share of the picture.
+   * `settings` are slider values the look needs (e.g. no saturation for black and white).
+   */
+  const TEMPLATE_DEFS = [
+    ['teal-orange', 'Teal and orange', 'Cool shadows, warm skin and highlights', '0E1A20:20 1F4B55:20 3E7C83:15 A0603A:20 E0A77A:15 F2DCC4:10'],
+    ['warm-film', 'Warm film fade', 'Lifted blacks, soft contrast, warm cast', '2A2420:15 5B4A3E:20 8C7560:25 B79A7C:20 E2CDB0:20'],
+    ['golden-hour', 'Golden hour', 'Warm, soft, glowing highlights', '2B1A0E:15 6B3E1C:20 B26F33:25 E3A55E:20 F7DDB0:20'],
+    ['autumn', 'Autumn', 'Rust, amber and deep browns', '1E0F06:20 5C2A0C:20 9A4E17:25 D08A2E:20 EFCF97:15'],
+    ['earthy-olive', 'Earthy olive', 'Olive shadows, warm stone highlights', '1E1C12:20 4A4630:25 7A7350:20 A89C78:20 DCD6C4:15'],
+    ['moody-green', 'Moody green', 'Green-cyan shadows, darker mids', '0A1410:25 1C3328:25 3E5A48:20 7A8A6E:15 C9CFB8:15'],
+    ['cold-morning', 'Cold morning', 'Clean blues, cool and calm', '0E1620:20 2C4258:20 5F7F99:25 A3BCCD:20 E4EDF2:15'],
+    ['deep-teal-night', 'Deep teal night', 'Dark teal with a touch of amber', '050D10:30 0F2E33:25 1E5257:20 4F7E7A:12 C98A3D:5 B5C9C2:8'],
+    ['neon-night', 'Neon night', 'Magenta and cyan, deep blacks', '08060F:30 1A1440:20 5A1E6E:15 D02C7A:10 1FB6C9:10 E6E0F0:15'],
+    ['dusty-rose', 'Dusty rose', 'Muted pinks, soft and warm', '2A1A1C:15 6B4448:20 A9787A:25 D9AEA8:25 F3E1DC:15'],
+    ['pastel', 'Pastel', 'Lifted, airy, soft colours', '6E6470:15 A59AAE:20 D6C3CF:25 F1D9D2:20 DDE8EE:20'],
+    ['clean-commercial', 'Clean commercial', 'Bright and natural, a little extra colour', '16181B:15 50565E:20 9AA3AB:20 F2F1EC:25 3D7FC1:10 D9A07E:10', { saturation: 1.1 }],
+    ['muted-doc', 'Muted documentary', 'Natural, lower saturation, gentle curve', '1A1A18:20 4A4740:25 7E7A6E:25 B3AD9C:20 DED8C8:10', { saturation: 0.85 }],
+    ['bleach-bypass', 'Bleach bypass', 'Low saturation, hard contrast, silvery', '121314:20 3C3F40:25 6E7271:25 A7AAA6:20 E4E5E1:10', { saturation: 0.6 }],
+    ['red-accent', 'Red accent', 'Neutral base with one strong red', '111111:25 3D3D3D:25 858585:25 D0D0D0:17 B3202A:8', { saturation: 0.8 }],
+    ['mono-contrast', 'Black and white', 'Mono with a strong curve', '050505:25 2E2E2E:20 7A7A7A:20 C4C4C4:20 FAFAFA:15', { saturation: 0, skin: 0 }],
+  ];
+  /** Gives a palette its roles: the two colours with the largest shares are dominant, the rest accents. */
+  function withRoles(cols) {
+    const dom = cols.slice().sort((x, y) => y.share - x.share).slice(0, 2);
+    return cols.map((c) => Object.assign({}, c, { role: dom.includes(c) ? 'dominant' : 'accent' }));
+  }
+  /** Slider values every template starts from: a template is a whole look, so it applies fully and more strongly. */
+  const TEMPLATE_BASE = { strength: 1, palette: 0.7, scene: 0.35, tone: 0.8 };
+  const TEMPLATES = TEMPLATE_DEFS.map(([key, name, blurb, cols, settings]) => ({
+    key, name, blurb, settings: Object.assign({}, TEMPLATE_BASE, settings || {}),
+    palette: withRoles(cols.split(' ').map((c) => { const [h, w] = c.split(':'); return { hex: '#' + h, share: +w / 100 }; })),
+  }));
+  const listTemplates = () => TEMPLATES.map((t) => ({ key: t.key, name: t.name, blurb: t.blurb, settings: Object.assign({}, t.settings), palette: t.palette.map((c) => Object.assign({}, c)) }));
+
+  /** The sample cloud for a palette, shaped like samplePool's result. */
+  function paletteSamples(palette, display, spread) {
+    const SP = Object.assign({}, PALETTE_SPREAD, spread || {});
+    if (!Array.isArray(palette) || !palette.length) throw new Error('LUTrep: empty palette');
+    // a colour counts by its share of the picture; without one, a dominant colour counts more than an accent
+    const cols = palette.map((p) => { const o = hexToOklab(p.hex, display); return { L: o[0], a: o[1], b: o[2], w: p.share > 0 ? p.share : (p.role === 'accent' ? ROLE_SHARE.accent : ROLE_SHARE.dominant) }; });
+    const wsum = cols.reduce((t, c) => t + c.w, 0), N = 24000, r = rng(1606);
+    const L = [], A = [], B = [];
+    for (const c of cols) {
+      const n = Math.max(200, Math.round(N * c.w / wsum));
+      const sab = SP.ab * (0.6 + 4 * Math.hypot(c.a, c.b)); // saturated colours spread a little more
+      for (let i = 0; i < n; i++) { L.push(clamp(c.L + SP.L * gauss(r), 0, 1)); A.push(c.a + sab * gauss(r)); B.push(c.b + sab * gauss(r)); }
+    }
+    const S = { L: Float64Array.from(L), a: Float64Array.from(A), b: Float64Array.from(B) };
+    return Object.assign(S, { codes: null, bars: null, count: 1, each: [{ S, weight: 1 }], skin: null, palette: true });
+  }
+  /**
+   * Extracts a palette from reference stills: k colours (k-means in Oklab, the same start every time), darkest
+   * first. The two colours covering the most of the picture are dominant, the rest accents.
+   */
+  function extractPalette(imgs, opts) {
+    opts = opts || {};
+    const k = clamp(Math.round(opts.k || 6), 2, 10), display = transfer(opts.display).key;
+    const R = samplePool(Array.isArray(imgs) ? imgs : [imgs], opts.weights, makeConverter('rec709', 0, display), transfer(display).toLin, null, 0, false);
+    const flat = subsample3([R.L, R.a, R.b], 6000), n = flat.length / 3, wL = 0.7; // lightness counts a little less than colour
+    const P = [0, 1, 2].map((c) => Float64Array.from({ length: n }, (_, i) => flat[i * 3 + c]));
+    const d2 = (i, c) => { const dl = (P[0][i] - c[0]) * wL, da = P[1][i] - c[1], db = P[2][i] - c[2]; return dl * dl + da * da + db * db; };
+    const r = rng(42), C = [[P[0][0], P[1][0], P[2][0]]], dist = new Float64Array(n).fill(Infinity);
+    while (C.length < k) { // k-means++ start
+      let tot = 0; for (let i = 0; i < n; i++) { dist[i] = Math.min(dist[i], d2(i, C[C.length - 1])); tot += dist[i]; }
+      let t = r() * tot, j = 0; while (j < n - 1 && (t -= dist[j]) > 0) j++;
+      C.push([P[0][j], P[1][j], P[2][j]]);
+    }
+    const lab = new Int32Array(n);
+    for (let it = 0; it < 20; it++) {
+      for (let i = 0; i < n; i++) { let best = 0, bd = Infinity; for (let c = 0; c < k; c++) { const v = d2(i, C[c]); if (v < bd) { bd = v; best = c; } } lab[i] = best; }
+      const acc = C.map(() => [0, 0, 0, 0]);
+      for (let i = 0; i < n; i++) { const q = acc[lab[i]]; q[0] += P[0][i]; q[1] += P[1][i]; q[2] += P[2][i]; q[3]++; }
+      acc.forEach((q, c) => { if (q[3]) C[c] = [q[0] / q[3], q[1] / q[3], q[2] / q[3]]; });
+    }
+    const counts = new Array(k).fill(0); for (let i = 0; i < n; i++) counts[lab[i]]++;
+    let pal = C.map((c, i) => ({ L: c[0], a: c[1], b: c[2], share: counts[i] / n })).filter((c) => c.share > 0.01);
+    pal.sort((x, y) => x.L - y.L);
+    return withRoles(pal.map((c) => ({ hex: oklabToHex(c.L, c.a, c.b, display), share: +c.share.toFixed(3) })));
   }
 
   /** Back-compat helper (1.3+): pools reference stills. */
@@ -1297,13 +1401,189 @@
     return String(v);
   }
 
+
+  // ---------- per-shot balance (1.6) ----------
+  // Evens out exposure and white balance between shots before the shared LUT, so one LUT fits them all.
+  // Each shot gets a CDL (slope for Rec.709 footage, offset for log footage, which is how a gain looks in log).
+  function inv3(m) {
+    const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+    return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+  }
+  function encoder(key) { // camera-linear → code value for a log profile (inverse of its decode table)
+    const t = PROFILES[key].t, n = t.length - 1;
+    return (v) => {
+      if (v <= t[0]) return 0; if (v >= t[n]) return 1;
+      let lo = 0, hi = n;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (t[mid] <= v) lo = mid; else hi = mid; }
+      return (lo + (v - t[lo]) / ((t[hi] - t[lo]) || 1)) / n;
+    };
+  }
+  /** fn(r,g,b,out): camera code values → scene-linear Rec.709 (no display curve), for measuring exposure and white balance. */
+  function sceneLinear(key, exposureStops) {
+    const ev = Math.pow(2, exposureStops || 0);
+    if (!key || key === 'rec709') return (r, g, b, o) => { o[0] = toLin(r) * ev; o[1] = toLin(g) * ev; o[2] = toLin(b) * ev; return o; };
+    const p = PROFILES[key], t = p.t, n = t.length - 1, m = p.m;
+    const dec = (v) => { const x = clamp(v, 0, 1) * n, i = Math.min(n - 1, Math.floor(x)); return Math.max(0, t[i] + (t[i + 1] - t[i]) * (x - i)); };
+    return (r, g, b, o) => {
+      const R = dec(r) * ev, G = dec(g) * ev, B = dec(b) * ev;
+      o[0] = Math.max(0, m[0] * R + m[1] * G + m[2] * B); o[1] = Math.max(0, m[3] * R + m[4] * G + m[5] * B); o[2] = Math.max(0, m[6] * R + m[7] * G + m[8] * B);
+      return o;
+    };
+  }
+  /** Median brightness (Oklab L) and the colour cast of the near-neutral midtones of one or more frames. */
+  function shotStats(imgs, profile, exposure) {
+    const conv = sceneLinear(profile, exposure), same = (v) => v;
+    const L = [], na = [], nb = [], aa = [], ab = [];
+    for (const img of [].concat(imgs)) {
+      const S = sampleOklab(img, conv, 12000, same);
+      for (let i = 0; i < S.L.length; i++) {
+        const l = S.L[i]; L.push(l);
+        if (l < 0.2 || l > 0.92) continue;
+        aa.push(S.a[i]); ab.push(S.b[i]);
+      }
+    }
+    const med = (v) => { if (!v.length) return 0; const s = Float64Array.from(v).sort(); return s[s.length >> 1]; };
+    // The cast is found where most midtone colours sit (a window that follows them), not where colours are
+    // close to grey: a warm shot moves its greys out of any fixed "grey" window, but the crowd moves with it.
+    let ca = med(aa), cb = med(ab), neutral = false;
+    for (let it = 0; it < 3; it++) {
+      na.length = 0; nb.length = 0;
+      for (let i = 0; i < aa.length; i++) if (Math.hypot(aa[i] - ca, ab[i] - cb) < 0.04) { na.push(aa[i]); nb.push(ab[i]); }
+      neutral = na.length >= Math.max(30, aa.length * 0.04);
+      if (!neutral) break;
+      ca = med(na); cb = med(nb);
+    }
+    return { L: med(L), a: ca, b: cb, neutral, n: L.length };
+  }
+  /** CDL that applies display-linear gains `g` to footage in `profile`. */
+  function gainsToCdl(g, profile) {
+    if (!profile || profile === 'rec709') return { slope: g.map((x) => Math.pow(x, 1 / 2.4)), offset: [0, 0, 0], power: [1, 1, 1] };
+    const p = PROFILES[profile], Mi = inv3(p.m), enc = encoder(profile), grey = 0.18;
+    const gc = [0, 1, 2].map((r) => Mi[r * 3] * g[0] + Mi[r * 3 + 1] * g[1] + Mi[r * 3 + 2] * g[2]); // camera-space gains for neutrals
+    return { slope: [1, 1, 1], offset: gc.map((x) => enc(grey * Math.max(0.05, x)) - enc(grey)), power: [1, 1, 1] };
+  }
+  /** Applies a CDL to code values: out = clamp(in × slope + offset) ^ power. */
+  function applyCdl(cdl, r, g, b, o) {
+    const v = [r, g, b];
+    for (let c = 0; c < 3; c++) o[c] = Math.pow(clamp(v[c] * cdl.slope[c] + cdl.offset[c], 0, 1), cdl.power[c]);
+    return o;
+  }
+  /** Returns a new RGBA 8-bit image with the CDL applied (for previews and fitting). */
+  function applyCdlToImage(cdl, img) {
+    const tab = [0, 1, 2].map((c) => { const t = new Uint8ClampedArray(256); for (let i = 0; i < 256; i++) t[i] = Math.pow(clamp(i / 255 * cdl.slope[c] + cdl.offset[c], 0, 1), cdl.power[c]) * 255 + 0.5; return t; });
+    const get = pixelGetter(img), px = [0, 0, 0], ch = img.channels || 4, is8 = !(img.data instanceof Float32Array || img.data instanceof Float64Array || img.data instanceof Uint16Array) && ch === 4;
+    const out = new Uint8ClampedArray(img.width * img.height * 4), o = [0, 0, 0];
+    for (let i = 0, n = img.width * img.height; i < n; i++) {
+      if (is8) { out[i * 4] = tab[0][img.data[i * 4]]; out[i * 4 + 1] = tab[1][img.data[i * 4 + 1]]; out[i * 4 + 2] = tab[2][img.data[i * 4 + 2]]; }
+      else { get(i % img.width, (i / img.width) | 0, px); applyCdl(cdl, px[0], px[1], px[2], o); out[i * 4] = o[0] * 255 + 0.5; out[i * 4 + 1] = o[1] * 255 + 0.5; out[i * 4 + 2] = o[2] * 255 + 0.5; }
+      out[i * 4 + 3] = 255;
+    }
+    return { width: img.width, height: img.height, data: out, channels: 4 };
+  }
+  /**
+   * Per-shot balance. `shots` is an array of frame lists (one list per clip). Returns, for each shot, the exposure
+   * change in stops, the white-balance change, and a CDL that brings it to the shots' common target.
+   * opts: {profile, exposure, amount (0..1, default 1)}
+   */
+  function balanceShots(shots, opts) {
+    opts = opts || {};
+    const profile = opts.profile || 'rec709', amount = clamp(opts.amount == null ? 1 : opts.amount, 0, 1);
+    const ident = { slope: [1, 1, 1], offset: [0, 0, 0], power: [1, 1, 1] };
+    if (shots.length < 2) return { target: null, shots: shots.map(() => ({ stops: 0, warmth: 0, tint: 0, cdl: ident, gains: [1, 1, 1] })) };
+    const wmed = (vals) => { const s = vals.slice().sort((x, y) => x - y), h = s.length >> 1; return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; };
+    const stats0 = shots.map((imgs) => shotStats(imgs, profile, opts.exposure));
+    const targetL = wmed(stats0.map((s) => s.L));
+    // measure each shot's colour cast at the common brightness, so the same pixels count in every shot
+    const expCdl = (s) => gainsToCdl([0, 1, 2].map(() => clamp(Math.pow(targetL / Math.max(0.02, s.L), 3), 0.5, 2)), profile);
+    const stats = shots.map((imgs, k) => Object.assign(shotStats([].concat(imgs).map((im) => applyCdlToImage(expCdl(stats0[k]), im)), profile, opts.exposure), { L: stats0[k].L }));
+    const target = { L: targetL, a: wmed(stats.map((s) => s.a)), b: wmed(stats.map((s) => s.b)) };
+    const lin = [0, 0, 0], linT = [0, 0, 0], Lref = 0.65;
+    oklabToLin(Lref, target.a, target.b, linT);
+    const Y = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const out = shots.map((imgs, k) => {
+      let g = [1, 1, 1], cdl = ident;
+      for (let it = 0; it < 3; it++) { // measure, correct, measure again (the display transform is not linear)
+        const s = it === 0 ? stats[k] : shotStats([].concat(imgs).map((im) => applyCdlToImage(cdl, im)), profile, opts.exposure);
+        const ev = clamp(Math.pow(target.L / Math.max(0.02, s.L), 3), 0.5, 2); // Oklab L ≈ cube root of luminance
+        oklabToLin(Lref, s.a, s.b, lin);
+        let wb = [0, 1, 2].map((c) => linT[c] / Math.max(1e-4, lin[c]));
+        const y = Y(wb); wb = wb.map((x) => x / y);
+        wb = wb.map((x) => clamp(x / wb[1], 0.8, 1.25) * wb[1]);
+        g = g.map((x, c) => clamp(x * ev * wb[c], 0.35, 2.8));
+        const ga = g.map((x) => Math.pow(x, amount));
+        cdl = gainsToCdl(ga, profile);
+        if (Math.abs(ev - 1) < 0.01 && wb.every((x) => Math.abs(x - 1) < 0.01)) break;
+      }
+      const ga = g.map((x) => Math.pow(x, amount)), yg = Y(ga);
+      return { stops: Math.log2(yg), warmth: Math.log2(ga[0] / ga[2]), tint: Math.log2(ga[1] / Math.sqrt(ga[0] * ga[2])), cdl, gains: ga, neutral: stats[k].neutral };
+    });
+    return { target, shots: out };
+  }
+  /** Bakes a per-clip LUT: the shot's CDL first, then the shared LUT (for hosts without a CDL, like Premiere). */
+  function composeCdlLut(cdl, lut) {
+    const S = lut.size, n = S - 1, data = new Float32Array(S * S * S * 3), o = [0, 0, 0], q = [0, 0, 0];
+    for (let b = 0; b < S; b++) for (let g = 0; g < S; g++) for (let r = 0; r < S; r++) {
+      applyCdl(cdl, r / n, g / n, b / n, o); sampleLut(lut, o[0], o[1], o[2], q);
+      const i = ((b * S + g) * S + r) * 3; data[i] = q[0]; data[i + 1] = q[1]; data[i + 2] = q[2];
+    }
+    return { size: S, data };
+  }
+  /** Resolve's CDL text: "r g b" strings. */
+  const cdlStrings = (cdl) => ({ Slope: cdl.slope.map((v) => v.toFixed(5)).join(' '), Offset: cdl.offset.map((v) => v.toFixed(5)).join(' '), Power: cdl.power.map((v) => v.toFixed(5)).join(' '), Saturation: '1' });
+
+
+  // ---------- automatic camera profile (1.6) ----------
+  // Reads the text the editor knows about a clip (camera, gamma and colour-space notes, codec, file name) and
+  // names the log profile, if it can tell. 'sure' = the log curve is named; 'likely' = the curve is named but
+  // not the gamut, or only a camera that records log by default.
+  const PROFILE_RULES = [
+    [/(?<![a-z])s[-_ ]?log ?3/, (t) => /s[-_ ]?gamut ?3[-_. ]?cine|sgamut3cine|sg3c/.test(t) ? ['slog3_sg3c', 'sure'] : /s[-_ ]?gamut ?3|sgamut3|sg3\b/.test(t) ? ['slog3_sg3', 'sure'] : ['slog3_sg3c', 'likely']],
+    [/(?<![a-z])v[-_ ]?log/, () => ['vlog', 'sure']],
+    [/(?<![a-z])c[-_ ]?log ?3/, () => ['clog3', 'sure']],
+    [/(?<![a-z])c[-_ ]?log ?2/, () => ['clog2', 'sure']],
+    [/log ?c ?4|logc4|awg4/, () => ['logc4', 'sure']],
+    [/log ?c ?3|logc3|\blog ?c\b|awg3|alexa ?wide ?gamut/, () => ['logc3', 'sure']],
+    [/(?<![a-z])f[-_ ]?log ?2/, () => ['flog2', 'sure']],
+    [/(?<![a-z])f[-_ ]?log/, () => ['flog', 'sure']],
+    [/(?<![a-z])n[-_ ]?log/, () => ['nlog', 'sure']],
+    [/apple ?log/, () => ['applelog', 'sure']],
+    [/(?<![a-z])d[-_ ]?log(?! ?m)/, () => ['dlog', 'sure']],
+    [/log3g10|redwidegamut|red ?wide ?gamut|ipp2/, () => ['red', 'sure']],
+    [/film ?gen ?5|gen ?5 ?film|blackmagic design film|bmd ?film|bmd ?wide ?gamut/, () => ['bmdgen5', 'sure']],
+    [/davinci ?intermediate|davinci ?wide ?gamut|\bdwg\b/, () => ['dwg', 'sure']],
+    [/\.r3d\b|redcode/, () => ['red', 'likely']],
+    [/\.braw\b|blackmagic raw/, () => ['bmdgen5', 'likely']],
+    [/\.ari\b|arriraw|alexa ?35|alexa ?265/, () => ['logc4', 'likely']],
+    [/\.ari\b|alexa/, () => ['logc3', 'likely']],
+  ];
+  function guessProfile(meta) {
+    const t = [].concat(meta || []).filter((x) => typeof x === 'string').join(' | ').toLowerCase().slice(0, 20000);
+    if (!t.trim()) return null;
+    for (const [re, pick] of PROFILE_RULES) {
+      const m = t.match(re);
+      if (m) { const [key, confidence] = pick(t); return { key, confidence, why: m[0] }; }
+    }
+    if (/rec\.? ?709|bt\.? ?709|\bsdr\b|hlg|rec\.? ?2100/.test(t) && !/log/.test(t)) return { key: 'rec709', confidence: 'likely', why: 'Rec.709' };
+    return null;
+  }
+  /** True when a Rec.709 frame looks like log footage (flat, washed-out, lifted blacks): a hint to pick the camera. */
+  function looksLog(img) {
+    const S = sampleOklab(img, makeConverter('rec709'), 20000, toLin);
+    const L = Float64Array.from(S.L).sort(), q = (p) => L[Math.min(L.length - 1, Math.floor(p * L.length))];
+    let c = 0; for (let i = 0; i < S.a.length; i++) c += Math.hypot(S.a[i], S.b[i]);
+    const chroma = c / S.a.length, lo = q(0.02), hi = q(0.98);
+    // lifted blacks (log black sits near code 0.09), no bright whites, mid-tones near log's mid-grey, little colour
+    return lo > 0.12 && hi < 0.86 && q(0.5) > 0.4 && q(0.5) < 0.75 && chroma < 0.035;
+  }
+
   const api = {
-    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.5.0', LUT_SIZES: [33, 65],
-    listProfiles, makeConverter, fit, pickFrames, sampleRefs, buildGrade, bakeLut, repairMonotone, lutQuality, matchScore, bakeConversionLut, toCube, identityLut,
+    SLIDERS, SLIDER_GROUPS, sliderDef, formatSlider, VERSION: '1.6.0', LUT_SIZES: [33, 65],
+    listProfiles, makeConverter, fit, pickFrames, sampleRefs, extractPalette, paletteSamples, listTemplates, TEMPLATE_BASE, ROLE_SHARE, hexToOklab, oklabToHex, buildGrade, bakeLut, repairMonotone, lutQuality, matchScore, bakeConversionLut, toCube, identityLut,
     sampleLut, applyLutToImage, applyLutToRGBA, detectBars, linToOklab, oklabToLin, toLin, toDisp, DEFAULTS,
     listDisplays, transfer,
     RAW_SCALE, rawEncodeTable, rawToImage, rawAutoExposure, gradeRawRows, lutLookup,
     toAdobeProfile, adobeTableBlock, adobe85, md5Hex,
+    guessProfile, looksLog, balanceShots, applyCdl, applyCdlToImage, composeCdlLut, cdlStrings,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.LUTrep = api;

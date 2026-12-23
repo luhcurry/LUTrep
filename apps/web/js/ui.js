@@ -15,6 +15,7 @@
     settings: Object.assign({}, CC.DEFAULTS, { exposure: 0 }), // what the preview and exports use
     draft: null, undo: null, holding: false, // draft: slider values not applied yet; undo: settings before the last Apply
     refs: [], refMode: 'single', refView: 0, // refs: [{img, url, name, weight}]
+    refKind: 'image', look: null, swatch: -1, // 1.6: match to an image, or to a look (a colour palette)
     frame: null, model: null, lut: null, lutSize: 33,
     frames: [], cur: 0, // footage frames from one or more shots: [{img, url, name, label, auto, masks}]; cur = the one previewed
     people: false, // skin and people detection on
@@ -28,7 +29,22 @@
   // ------------------------------------------------------------ setup
   const sel = $('profile');
   for (const p of CC.listProfiles()) { const o = document.createElement('option'); o.value = p.key; o.textContent = p.label; sel.appendChild(o); }
-  sel.addEventListener('change', () => { if (sel.value === 'rec709' && !state.raw) setSlider('exposure', 0); updateExposureSlider(); refit(); });
+  sel.addEventListener('change', () => { state.profileTouched = true; if (sel.value === 'rec709' && !state.raw) setSlider('exposure', 0); updateExposureSlider(); refit(); });
+  /**
+   * 1.6 automatic camera profile (panels): sets the profile from the clip's metadata, unless you picked one yourself.
+   * Returns a note for the message line ('' when there is nothing to say).
+   */
+  function autoProfile(metas, img) {
+    const label = (k) => (CC.listProfiles().find((p) => p.key === k) || { label: k }).label;
+    const g = [].concat(metas || []).map((m) => CC.guessProfile(m)).find(Boolean);
+    if (g && g.key !== sel.value) {
+      if (state.profileTouched) return g.confidence === 'sure' ? 'The clip’s metadata says ' + label(g.key) + '. Change Camera / log profile if that is right.' : '';
+      sel.value = g.key; if (g.key === 'rec709') setSlider('exposure', 0); updateExposureSlider(); refit();
+      return 'Camera profile set to ' + label(g.key) + ' from the clip’s metadata' + (g.confidence === 'likely' ? ' — check it is right.' : '.');
+    }
+    if (!g && sel.value === 'rec709' && img && CC.looksLog(img)) return 'This frame looks like log footage (flat and grey). Pick your camera under Camera / log profile for a correct match.';
+    return '';
+  }
 
   function makeSlider(def, parent) {
     const wrap = document.createElement('div'); wrap.className = 'slider';
@@ -183,7 +199,7 @@
   // ------------------------------------------------------------ references (Single or Multi)
   const MAX_REFS = 6, WEIGHTS = [1, 2, 0.5];
   const activeRefs = () => (state.refMode === 'multi' ? state.refs.filter((r) => r.weight > 0) : state.refs.slice(0, 1).map((r) => Object.assign({}, r, { weight: 1 })));
-  const refName = () => { const r = state.refs[0]; if (!r) return 'reference'; return state.refMode === 'multi' && state.refs.length > 1 ? r.name + '_+' + (state.refs.length - 1) : r.name; };
+  const refName = () => { if (state.refKind === 'look' && state.look) return slug(state.look.name); const r = state.refs[0]; if (!r) return 'reference'; return state.refMode === 'multi' && state.refs.length > 1 ? r.name + '_+' + (state.refs.length - 1) : r.name; };
   async function readRef(blob, name) {
     return { img: await decode(blob, previewSize()), url: URL.createObjectURL(blob), name: (name || 'reference').replace(/\.[^.]+$/, ''), weight: 1 };
   }
@@ -232,6 +248,173 @@
     renderRefs(); refit();
   }
   document.querySelectorAll('#refModeSeg button').forEach((b) => b.addEventListener('click', () => setRefMode(b.dataset.refmode)));
+
+  // ------------------------------------------------------------ looks (1.6): templates and palettes
+  const TEMPLATES = CC.listTemplates();
+  const LOOK_KEYS = Object.keys(CC.TEMPLATE_BASE).concat(['saturation', 'skin']); // sliders a look may set
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const myLooks = () => { try { const v = JSON.parse(store.get('myLooks', '[]')); return Array.isArray(v) ? v : []; } catch (_) { return []; } };
+  const saveMyLooks = (v) => store.set('myLooks', JSON.stringify(v));
+  const slug = (t) => String(t || 'look').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'look';
+  /** Sets the sliders a look uses (and puts the rest of those back to normal), straight away. */
+  function applyLookSettings(settings) { for (const k of LOOK_KEYS) setSlider(k, settings && settings[k] != null ? settings[k] : CC.DEFAULTS[k]); }
+  function setRefKind(kind) {
+    const was = state.refKind;
+    state.refKind = kind === 'look' ? 'look' : 'image';
+    store.set('refKind', state.refKind);
+    document.querySelectorAll('#refKindSeg button').forEach((b) => { const on = b.dataset.refkind === state.refKind; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
+    $('imagePanel').hidden = state.refKind !== 'image'; $('lookPanel').hidden = state.refKind !== 'look';
+    if (was !== state.refKind) {
+      if (state.refKind === 'image') applyLookSettings(null);
+      else if (state.look) applyLookSettings(state.look.settings);
+      renderLooks(); refit();
+    }
+  }
+  document.querySelectorAll('#refKindSeg button').forEach((b) => b.addEventListener('click', () => setRefKind(b.dataset.refkind)));
+  function pickLook(look) {
+    state.look = clone(look); state.swatch = -1;
+    applyLookSettings(state.look.settings);
+    renderLooks(); refit();
+  }
+  /** A palette as a picture: one band per colour, as wide as its share. */
+  function paletteImage(pal, w, h) {
+    const d = new Uint8ClampedArray(w * h * 4), tot = pal.reduce((t, c) => t + (c.share || CC.ROLE_SHARE[c.role] || 0.1), 0);
+    let x0 = 0;
+    pal.forEach((c, i) => {
+      const x1 = i === pal.length - 1 ? w : Math.round(x0 + w * (c.share || CC.ROLE_SHARE[c.role] || 0.1) / tot);
+      const v = parseInt(c.hex.slice(1), 16), r = (v >> 16) & 255, g2 = (v >> 8) & 255, b = v & 255;
+      for (let y = 0; y < h; y++) for (let x = x0; x < x1; x++) { const k = (y * w + x) * 4; d[k] = r; d[k + 1] = g2; d[k + 2] = b; d[k + 3] = 255; }
+      x0 = x1;
+    });
+    return { width: w, height: h, data: d, channels: 4 };
+  }
+  function stripEl(pal) {
+    const s2 = document.createElement('span'); s2.className = 'lt-strip';
+    for (const c of pal) { const i = document.createElement('i'); i.style.background = c.hex; i.style.flexGrow = String(c.share || CC.ROLE_SHARE[c.role] || 0.1); s2.appendChild(i); }
+    return s2;
+  }
+  function renderLooks() {
+    const grid = $('lookGrid'); grid.textContent = '';
+    const mine = myLooks();
+    const add = (look, custom) => {
+      const b = document.createElement('div');
+      const on = !!state.look && state.look.key === look.key;
+      b.className = 'look-tile' + (on ? ' active' : ''); b.tabIndex = 0; b.setAttribute('role', 'option'); b.setAttribute('aria-selected', String(on));
+      b.dataset.key = look.key; b.title = (look.blurb ? look.blurb + '. ' : '') + 'Click to use this look.';
+      const cv = document.createElement('canvas'); cv.className = 'lt-prev'; cv.width = 112; cv.height = 63; b.appendChild(cv);
+      b.appendChild(stripEl(look.palette));
+      const nm = document.createElement('span'); nm.className = 'lt-name'; nm.textContent = look.name; b.appendChild(nm);
+      if (custom) {
+        const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.setAttribute('aria-label', 'Delete ' + look.name);
+        x.addEventListener('click', (e) => { e.stopPropagation(); saveMyLooks(myLooks().filter((m) => m.key !== look.key)); renderLooks(); toast('Deleted “' + look.name + '”', 'ok'); });
+        b.appendChild(x);
+      }
+      const go = () => pickLook(look);
+      b.addEventListener('click', go);
+      b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      grid.appendChild(b);
+    };
+    if (mine.length) { const h = document.createElement('p'); h.className = 'look-group'; h.textContent = 'My looks'; grid.appendChild(h); mine.forEach((m) => add(m, true)); const h2 = document.createElement('p'); h2.className = 'look-group'; h2.textContent = 'Built in'; grid.appendChild(h2); }
+    if (state.look && state.look.key === 'custom') add(state.look, false);
+    TEMPLATES.forEach((t) => add(t, false));
+    renderPalette();
+    lookPreviews();
+  }
+  /** Small previews of each look on your own frame (worked out a few at a time, so the page stays responsive). */
+  let previewRun = 0;
+  function lookPreviews() {
+    const run = ++previewRun, f = state.frames[state.cur];
+    const tiles = [...document.querySelectorAll('#lookGrid .look-tile')];
+    if (!f || state.refKind !== 'look') { tiles.forEach((t) => { t.classList.add('no-prev'); }); return; }
+    const sc = document.createElement('canvas'), W = 112, H = Math.max(36, Math.round(112 * f.img.height / f.img.width));
+    sc.width = f.img.width; sc.height = f.img.height; sc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(f.img.data), f.img.width, f.img.height), 0, 0);
+    const tc = document.createElement('canvas'); tc.width = W; tc.height = H; tc.getContext('2d').drawImage(sc, 0, 0, W, H);
+    const small = { width: W, height: H, data: tc.getContext('2d').getImageData(0, 0, W, H).data, channels: 4 };
+    const looks = (state.look && state.look.key === 'custom' ? [state.look] : []).concat(myLooks(), TEMPLATES);
+    const byKey = new Map(looks.map((l) => [l.key, l]));
+    let i = 0;
+    const next = () => {
+      if (run !== previewRun || i >= tiles.length) return;
+      const t = tiles[i++], look = byKey.get(t.dataset.key), cv = t.querySelector('canvas');
+      if (look && cv) {
+        try {
+          const m = CC.fit(small, null, { palette: look.palette, profile: inputProfile(), exposure: state.settings.exposure, display: state.display });
+          const out = CC.applyLutToImage(CC.bakeLut(m, Object.assign({}, CC.DEFAULTS, look.settings || {}), 17), small);
+          cv.width = W; cv.height = H; cv.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(out), W, H), 0, 0);
+          t.classList.remove('no-prev');
+        } catch (_) { t.classList.add('no-prev'); }
+      }
+      setTimeout(next, 0);
+    };
+    next();
+  }
+  /** The palette of the look in use, as swatches you can edit. */
+  function renderPalette() {
+    const box = $('paletteBox'), L = state.look;
+    box.hidden = !L;
+    if (!L) return;
+    $('paletteName').textContent = L.name;
+    const sw = $('swatches'); sw.textContent = '';
+    L.palette.forEach((c, i) => {
+      const b = document.createElement('button'); b.type = 'button';
+      b.className = 'swatch' + (i === state.swatch ? ' active' : '') + (c.role === 'accent' ? ' accent' : '');
+      b.style.background = c.hex; b.title = c.hex + ' · ' + (c.role === 'accent' ? 'accent' : 'dominant');
+      b.setAttribute('aria-label', 'Colour ' + (i + 1) + ', ' + c.hex + ', ' + c.role);
+      b.addEventListener('click', () => { state.swatch = state.swatch === i ? -1 : i; renderPalette(); });
+      sw.appendChild(b);
+    });
+    if (L.palette.length < 8) {
+      const add = document.createElement('button'); add.type = 'button'; add.className = 'swatch add'; add.textContent = '+'; add.title = 'Add a colour'; add.setAttribute('aria-label', 'Add a colour');
+      add.addEventListener('click', () => { const mid = L.palette[Math.floor(L.palette.length / 2)]; L.palette.push({ hex: mid.hex, role: 'accent', share: CC.ROLE_SHARE.accent }); state.swatch = L.palette.length - 1; editedLook(); });
+      sw.appendChild(add);
+    }
+    const ed = $('swatchEdit'), c = L.palette[state.swatch];
+    ed.hidden = !c;
+    if (c) {
+      $('swColor').value = c.hex.toLowerCase(); $('swHex').value = c.hex;
+      document.querySelectorAll('#swRoleSeg button').forEach((b) => { const on = b.dataset.role === c.role; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
+      $('swRemove').hidden = L.palette.length <= 2;
+    }
+  }
+  let lookTimer = null;
+  /** The palette changed: it becomes your own (unsaved) look, and the match follows. */
+  function editedLook() {
+    const L = state.look;
+    if (L.key !== 'custom') { L.key = 'custom'; L.name = L.name.replace(/ \(edited\)$/, '') + ' (edited)'; }
+    renderLooks();
+    clearTimeout(lookTimer); lookTimer = setTimeout(refit, 120);
+  }
+  const setSwatch = (hex) => { const c = state.look && state.look.palette[state.swatch]; if (!c || !/^#[0-9a-f]{6}$/i.test(hex)) return; c.hex = hex.toUpperCase(); editedLook(); };
+  $('swColor').addEventListener('input', (e) => setSwatch(e.target.value));
+  $('swHex').addEventListener('change', (e) => { let v = e.target.value.trim(); if (!v.startsWith('#')) v = '#' + v; if (/^#[0-9a-f]{6}$/i.test(v)) setSwatch(v); else { e.target.value = state.look.palette[state.swatch].hex; msg('Use a 6-digit hex code, like #1F4B55.', 'err'); } });
+  document.querySelectorAll('#swRoleSeg button').forEach((b) => b.addEventListener('click', () => {
+    const c = state.look && state.look.palette[state.swatch]; if (!c || c.role === b.dataset.role) return;
+    c.role = b.dataset.role;
+    // a dominant colour covers more of the picture, an accent less
+    c.share = c.role === 'dominant' ? Math.max(c.share || 0, CC.ROLE_SHARE.dominant * 0.8) : Math.min(c.share || 1, CC.ROLE_SHARE.accent * 0.8);
+    editedLook();
+  }));
+  $('swRemove').addEventListener('click', () => { const L = state.look; if (!L || L.palette.length <= 2) return; L.palette.splice(state.swatch, 1); state.swatch = -1; editedLook(); });
+  $('paletteFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      const img = await decode(f, 512);
+      const pal = CC.extractPalette(img, { k: 6, display: state.display });
+      state.look = { key: 'custom', name: 'From ' + f.name.replace(/\.[^.]+$/, ''), palette: pal, settings: {} };
+      state.swatch = -1; applyLookSettings({}); renderLooks(); refit();
+      toast('Palette taken from ' + f.name, 'ok');
+    } catch (err) { msg('Could not read that image: ' + err.message, 'err'); }
+  });
+  $('lookSave').addEventListener('click', () => { const r = $('lookSaveRow'); r.hidden = !r.hidden; if (!r.hidden) { $('lookName').value = state.look ? state.look.name.replace(/ \(edited\)$/, '') : ''; $('lookName').focus(); } });
+  const doSave = () => {
+    const name = $('lookName').value.trim(); if (!name || !state.look) { $('lookName').focus(); return; }
+    const look = { key: 'my-' + Date.now().toString(36), name, palette: clone(state.look.palette), settings: Object.assign({}, state.look.settings) };
+    saveMyLooks([look].concat(myLooks()).slice(0, 24));
+    state.look = clone(look); $('lookSaveRow').hidden = true; renderLooks();
+    toast('Saved “' + name + '” to My looks', 'ok');
+  };
+  $('lookSaveOk').addEventListener('click', doSave);
+  $('lookName').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSave(); if (e.key === 'Escape') $('lookSaveRow').hidden = true; });
   const MAX_FRAMES = 12;
   /** "Added 4 frames. Skipped 3: too dark, title card." */
   function pickMessage(pick) {
@@ -240,6 +423,31 @@
     if (!n) return 'No new frames to add.' + why;
     return 'Added ' + n + (n === 1 ? ' frame.' : ' frames.') + why;
   }
+  // ---- 1.6: per-shot balance (panels): frames from different clips are evened out before the shared LUT
+  const shotGroups = () => { // frames grouped by the clip they came from (frames with no clip are left out)
+    const g = new Map();
+    for (const f of state.frames) if (f.shot && f.shot.key) { if (!g.has(f.shot.key)) g.set(f.shot.key, { key: f.shot.key, tc: f.shot.tc, clip: f.shot.clip, frames: [] }); g.get(f.shot.key).frames.push(f); }
+    return Array.from(g.values());
+  };
+  const canBalance = () => !!(host && host.applyShots) && state.display !== 'srgb' && shotGroups().length > 1;
+  const balanceOn = () => canBalance() && state.balance;
+  function updateBalance() { // works out each clip's correction and the balanced frames used for fitting
+    for (const f of state.frames) { f.cdl = null; f.fitImg = f.img; }
+    state.shotBal = null;
+    if (!balanceOn()) return;
+    const groups = shotGroups();
+    const r = CC.balanceShots(groups.map((g) => g.frames.map((f) => f.img)), { profile: inputProfile(), exposure: state.settings.exposure });
+    state.shotBal = groups.map((g, i) => Object.assign({}, g, { bal: r.shots[i] }));
+    state.shotBal.forEach((g) => g.frames.forEach((f) => { f.cdl = g.bal.cdl; f.fitImg = CC.applyCdlToImage(g.bal.cdl, f.img); }));
+  }
+  const balanceText = (b) => {
+    if (!b) return '';
+    const parts = [];
+    if (Math.abs(b.stops) >= 0.1) parts.push((b.stops > 0 ? '+' : '') + b.stops.toFixed(1) + ' st');
+    if (Math.abs(b.warmth) >= 0.08) parts.push(b.warmth > 0 ? 'warmer' : 'cooler');
+    if (Math.abs(b.tint) >= 0.08) parts.push(b.tint > 0 ? 'greener' : 'more magenta');
+    return parts.length ? parts.join(', ') : 'no change';
+  };
   const shortName = (label) => String(label || 'frame').replace(/^Frame from “(.*)”$/, '$1').replace(/\.[^.]+$/, '').slice(0, 18);
   /**
    * Loads a footage frame. how: 'replace' (start again with this frame) or 'add' (one more shot for the same LUT).
@@ -273,6 +481,7 @@
     if (f) $('frameInfo').textContent = f.label + ' · ' + f.img.width + '×' + f.img.height + (state.frames.length > 1 ? ' · ' + state.frames.length + ' frames' : '');
     renderFrames();
     if (!quiet) showFrame();
+    if (state.refKind === 'look') lookPreviews();
   }
   function removeFrame(i) {
     const [f] = state.frames.splice(i, 1); if (f) URL.revokeObjectURL(f.url);
@@ -297,6 +506,7 @@
       t.querySelector('img').src = f.url;
       t.querySelector('span').textContent = f.short;
       t.querySelector('em').hidden = !f.auto;
+      if (f.cdl) { const g = (state.shotBal || []).find((x) => x.frames.includes(f)); const b = document.createElement('div'); b.className = 'bal'; b.textContent = balanceText(g && g.bal); b.title = 'How this clip is evened out before the LUT'; t.insertBefore(b, t.querySelector('.x')); }
       t.querySelector('.x').hidden = n < 2;
       t.querySelector('.x').addEventListener('click', (e) => { e.stopPropagation(); removeFrame(i); });
       const pick = () => { if (i !== state.cur) selectFrame(i); };
@@ -307,6 +517,9 @@
     $('frameAdd').hidden = n >= MAX_FRAMES;
     $('frameHint').hidden = n !== 1;
     $('frameClear').hidden = n < 2;
+    $('balanceRow').hidden = !canBalance();
+    $('balanceBox').checked = !!state.balance;
+    if (canBalance()) $('balanceNote').textContent = state.balance ? shotGroups().length + ' clips, each corrected on node 1 before the LUT' : 'exposure and white balance, per clip';
     const sl = $('shotLabel');
     sl.hidden = n < 2;
     if (n > 1) sl.innerHTML = 'Previewing <strong>shot ' + (state.cur + 1) + ' of ' + n + '</strong> · one LUT for all';
@@ -536,17 +749,20 @@
 
   // ------------------------------------------------------------ matching
   function refit() {
-    const refs = activeRefs();
-    if (!refs.length || !state.frames.length) {
+    const refs = activeRefs(), lookMode = state.refKind === 'look';
+    if ((lookMode ? !state.look : !refs.length) || !state.frames.length) {
       state.model = null; state.lut = null; state.after = null; $('quality').hidden = true;
       draw(); updateButtons(); return;
     }
     try {
       const people = state.people && !!PEOPLE;
-      state.model = CC.fit(state.frames.map((f) => f.img), refs.map((r) => r.img), {
-        weights: refs.map((r) => r.weight), profile: inputProfile(), exposure: state.settings.exposure, display: state.display,
+      updateBalance();
+      if (canBalance()) renderFrames();
+      state.model = CC.fit(state.frames.map((f) => f.fitImg || f.img), lookMode ? null : refs.map((r) => r.img), {
+        weights: lookMode ? null : refs.map((r) => r.weight), profile: inputProfile(), exposure: state.settings.exposure, display: state.display,
+        palette: lookMode ? state.look.palette : null,
         frameMasks: people ? state.frames.map((f) => f.masks || null) : null,
-        refMasks: people ? refs.map((r) => (state.refs.find((x) => x.url === r.url) || r).masks || null) : null,
+        refMasks: people && !lookMode ? refs.map((r) => (state.refs.find((x) => x.url === r.url) || r).masks || null) : null,
         focus: state.settings.focus,
       });
       rebuild();
@@ -565,16 +781,17 @@
     if (!state.lut || !state.frame) { draw(); updateButtons(); return; }
     const conv = CC.bakeConversionLut(inputProfile(), state.settings.exposure, 33, state.display);
     state.before = CC.applyLutToImage(conv, state.frame);
-    state.after = CC.applyLutToImage(state.lut, state.frame);
+    const cur = state.frames[state.cur];
+    state.after = CC.applyLutToImage(state.lut, cur && cur.cdl ? cur.fitImg : state.frame);
     draw(); updateButtons();
   }
   function showQuality() {
     if (!state.model || !state.lut) return;
     const q = CC.lutQuality(state.lut, state.model), s = CC.matchScore(state.model, state.lut);
     const n = state.model.refCount || 1;
-    $('qScore').textContent = s ? 'Colours ' + Math.round(Math.max(0, s.closer) * 100) + '% closer to the reference' + (n > 1 ? 's' : '') : '';
+    $('qScore').textContent = s ? 'Colours ' + Math.round(Math.max(0, s.closer) * 100) + '% closer to ' + (state.refKind === 'look' ? 'the look' : 'the reference' + (n > 1 ? 's' : '')) : '';
     const nf = state.model.frameCount || 1;
-    $('qScoreNote').textContent = (nf > 1 ? 'One LUT built from ' + nf + ' frames. ' : '') + (n > 1 ? 'Compared with all your stills combined. ' : '') + (state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied, not the content.' : '');
+    $('qScoreNote').textContent = (nf > 1 ? 'One LUT built from ' + nf + ' frames. ' : '') + (n > 1 && state.refKind !== 'look' ? 'Compared with all your stills combined. ' : '') + (state.refKind === 'look' ? 'Shows how far the colours moved towards the palette; your picture keeps its own content.' : state.settings.scene < 0.5 ? 'With a different scene, a lower number is normal: only the look is copied, not the content.' : '');
     const list = $('qList'); list.textContent = '';
     const items = q.warnings.length ? q.warnings.slice() : [{ level: 'ok', text: 'No problems found: smooth, no banding risk, no hue jumps.' }];
     const ag = state.model.agreement, act = activeRefs();
@@ -601,7 +818,7 @@
       const { width: w, height: h } = state.frame; canvas.width = w; canvas.height = h;
       putPixels(state.before, w, h, 0, w); return;
     }
-    const ref = state.refs[state.refMode === 'multi' ? state.refView : 0];
+    const ref = state.refKind === 'look' ? (state.look ? { img: paletteImage(state.look.palette, 960, 540) } : null) : state.refs[state.refMode === 'multi' ? state.refView : 0];
     $('empty').hidden = !!(v === 'ref' ? ref : state.after);
     divider.hidden = !(v === 'split' && state.after);
     if (v === 'ref') {
@@ -694,6 +911,12 @@
     if (!state.lut) return false;
     await new Promise((r) => setTimeout(r, 30)); // let the spinner paint before baking
     if (!host) { download(cubeText(), 'LUTrep_' + refName() + (state.display === 'srgb' ? '_sRGB' : '')); msg(state.display === 'srgb' ? 'LUT downloaded. The step-by-step guides show how to load it in your photo editor.' : 'LUT downloaded — load it on a node in your editor.', 'ok'); return true; }
+    if (balanceOn() && state.shotBal) {
+      const r = await host.applyShots(cubeText(), refName(), state.shotBal.map((g) => ({ key: g.key, tc: g.tc, cdl: CC.cdlStrings(g.bal.cdl) })));
+      if (!r.ok) { msg(r.error, 'err'); return false; }
+      msg('Grade applied to node 1 of ' + r.clips.length + (r.clips.length === 1 ? ' clip' : ' clips') + ', each evened out first.' + (r.failed && r.failed.length ? ' Could not reach ' + r.failed.length + ' (moved or deleted?).' : ''), r.failed && r.failed.length ? 'err' : 'ok');
+      return true;
+    }
     const r = await host.applyLut(cubeText(), refName());
     msg(r.ok ? `Grade applied to node 1 of “${r.clip}”.` : r.error, r.ok ? 'ok' : 'err');
     return r.ok;
@@ -737,8 +960,10 @@
     const grab = async (how) => {
       const r = await host.grabFrame();
       if (!r.ok) { msg(r.error, 'err'); return false; }
-      await setFrame(pngBlob(r.png), 'Frame from “' + r.clip + '”', false, how);
-      msg(r.hadOtherLut ? 'Note: node 1 already had a LUT. “Create grade” will replace it — add a node first if you want to keep it.' : '', r.hadOtherLut ? 'err' : 'muted');
+      await setFrame(pngBlob(r.png), 'Frame from “' + r.clip + '”', false, how, { shot: r.key ? { key: r.key, tc: r.tc, clip: r.clip } : null });
+      const note = autoProfile([r.meta], state.frame);
+      const lutNote = r.hadOtherLut ? 'Note: node 1 already had a LUT. “Create grade” will replace it — add a node first if you want to keep it.' : '';
+      msg([note, lutNote].filter(Boolean).join(' '), lutNote || /looks like log|says/.test(note) ? 'err' : note ? 'ok' : 'muted');
       return true;
     };
     $('grabBtn').title = 'Start with the frame at the playhead. To add frames from other shots, use + under the preview.';
@@ -763,8 +988,9 @@
         const small = await Promise.all(blobs.map((b) => decode(b, 256).catch(() => null)));
         const room = MAX_FRAMES - state.frames.length;
         const pick = CC.pickFrames(small, Math.min(6, room), state.frames.map((f) => f.img));
-        for (const i of pick.picked) await setFrame(blobs[i], r.frames[i].clip + (r.frames[i].tc ? ' · ' + r.frames[i].tc : ''), false, state.frames.length ? 'add' : 'replace', { auto: true, short: r.frames[i].tc || shortName(r.frames[i].clip) });
-        msg(pickMessage(pick), pick.picked.length ? 'ok' : 'err');
+        for (const i of pick.picked) await setFrame(blobs[i], r.frames[i].clip + (r.frames[i].tc ? ' · ' + r.frames[i].tc : ''), false, state.frames.length ? 'add' : 'replace', { auto: true, short: r.frames[i].tc || shortName(r.frames[i].clip), shot: r.frames[i].key ? { key: r.frames[i].key, tc: r.frames[i].tc, clip: r.frames[i].clip } : null });
+        const note = pick.picked.length ? autoProfile(pick.picked.map((i) => r.frames[i].meta), state.frame) : '';
+        msg(pickMessage(pick) + (note ? ' ' + note : ''), pick.picked.length && !/looks like log|says/.test(note) ? 'ok' : 'err');
         return pick.picked.length > 0;
       });
     });
@@ -781,10 +1007,13 @@
     $('frameAdd').title = 'Add a still exported from another shot';
     $('frameAdd').addEventListener('click', () => $('frameFileMulti').click());
   }
+  state.balance = store.get('balance', '1') === '1';
+  $('balanceBox').addEventListener('change', () => { state.balance = $('balanceBox').checked; store.set('balance', state.balance ? '1' : '0'); refit(); renderFrames(); });
   state.people = !!PEOPLE && store.get('people', host ? '1' : '0') === '1';
   updatePeopleUI();
   state.refMode = store.get('refMode', 'single') === 'multi' ? 'multi' : 'single';
   renderRefs(); updateExposureSlider(); updateApplyBar();
+  setRefKind(store.get('refKind', 'image'));
   const ver = $('verLink'); if (ver && CC.VERSION) ver.textContent = 'v' + CC.VERSION + ' · What\'s new';
 
   // start in the mode from the link (#photo) or the last one used

@@ -458,3 +458,98 @@ test('subject focus: the subject matches more closely when it counts more (subje
   const none = GL.bakeLut(GL.fit(a, look(fixture('chelsea')), {}), {}, 9);
   assert.deepEqual(Array.from(one.data), Array.from(none.data));
 });
+
+// ---------- 1.6: looks (palette templates) ----------
+test('templates: 16 built-ins, each with a valid palette and settings', () => {
+  const T = GL.listTemplates();
+  assert.equal(T.length, 16);
+  for (const t of T) {
+    assert.ok(t.key && t.name && t.palette.length >= 3, t.key);
+    for (const c of t.palette) { assert.match(c.hex, /^#[0-9A-F]{6}$/i); assert.ok(['dominant', 'accent'].includes(c.role)); }
+  }
+});
+test('hex ↔ Oklab round trip, and bad hex codes are refused', () => {
+  for (const h of ['#1F4B55', '#E0A060', '#000000', '#FFFFFF']) { const o = GL.hexToOklab(h); assert.equal(GL.oklabToHex(o[0], o[1], o[2]), h); }
+  assert.throws(() => GL.hexToOklab('#12345'));
+  assert.throws(() => GL.hexToOklab('zzzzzz'));
+});
+test('palette fit is deterministic and moves colours towards the palette', () => {
+  const img = fixture('chelsea'), t = GL.listTemplates().find((x) => x.key === 'teal-orange');
+  const a = GL.bakeLut(GL.fit(img, null, { palette: t.palette }), Object.assign({}, GL.DEFAULTS, t.settings), 9);
+  const b = GL.bakeLut(GL.fit(img, null, { palette: t.palette }), Object.assign({}, GL.DEFAULTS, t.settings), 9);
+  assert.deepEqual(Array.from(a.data), Array.from(b.data));
+  const m = GL.fit(img, null, { palette: t.palette });
+  const s = GL.matchScore(m, GL.bakeLut(m, Object.assign({}, GL.DEFAULTS, t.settings), 17));
+  assert.ok(s.closer > 0.2, 'closer ' + s.closer);
+});
+test('black and white template gives no colour', () => {
+  const img = fixture('coffee'), t = GL.listTemplates().find((x) => x.key === 'mono-contrast');
+  const lut = GL.bakeLut(GL.fit(img, null, { palette: t.palette }), Object.assign({}, GL.DEFAULTS, t.settings), 9);
+  let worst = 0; const lab = [0, 0, 0];
+  for (let i = 0; i < lut.data.length; i += 3) { GL.linToOklab(GL.toLin(lut.data[i]), GL.toLin(lut.data[i + 1]), GL.toLin(lut.data[i + 2]), lab); worst = Math.max(worst, Math.hypot(lab[1], lab[2])); }
+  assert.ok(worst < 0.01, 'chroma ' + worst);
+});
+test('extractPalette: k colours sorted dark to light, two dominant', () => {
+  const p = GL.extractPalette(fixture('rocket'), { k: 6 });
+  assert.equal(p.length, 6);
+  for (let i = 1; i < p.length; i++) assert.ok(GL.hexToOklab(p[i].hex)[0] >= GL.hexToOklab(p[i - 1].hex)[0] - 1e-9);
+  assert.equal(p.filter((c) => c.role === 'dominant').length, 2);
+  assert.ok(Math.abs(p.reduce((t, c) => t + c.share, 0) - 1) < 1e-6);
+});
+
+// ---------- 1.6: per-shot balance ----------
+const gainCdl = (g) => ({ slope: g.map((x) => Math.pow(x, 1 / 2.4)), offset: [0, 0, 0], power: [1, 1, 1] });
+test('per-shot balance: finds a darker shot and a warmer shot and evens them out', () => {
+  const base = codec.downscale(fixture('chelsea'), 320);
+  const shots = [[base], [GL.applyCdlToImage(gainCdl([0.6, 0.6, 0.6]), base)], [GL.applyCdlToImage(gainCdl([1.3, 1, 0.75]), base)], [base]];
+  const r = GL.balanceShots(shots);
+  assert.ok(Math.abs(r.shots[0].stops) < 0.05 && Math.abs(r.shots[3].stops) < 0.05);
+  assert.ok(r.shots[1].stops > 0.55 && r.shots[1].stops < 0.9, 'dark ' + r.shots[1].stops);
+  assert.ok(r.shots[2].warmth < -0.5, 'warm ' + r.shots[2].warmth);
+});
+test('per-shot balance: one shot or amount 0 changes nothing', () => {
+  const base = codec.downscale(fixture('coffee'), 200), dark = GL.applyCdlToImage(gainCdl([0.5, 0.5, 0.5]), base);
+  assert.deepEqual(GL.balanceShots([[base]]).shots[0].cdl.slope, [1, 1, 1]);
+  const r = GL.balanceShots([[base], [dark], [base]], { amount: 0 });
+  for (const s of r.shots) for (const v of s.cdl.slope) assert.ok(Math.abs(v - 1) < 1e-9);
+});
+test('per-shot balance: log footage gets offsets, not slopes', () => {
+  const base = codec.downscale(fixture('astronaut'), 200);
+  const shifted = GL.applyCdlToImage({ slope: [1, 1, 1], offset: [-0.05, -0.05, -0.05], power: [1, 1, 1] }, base);
+  const r = GL.balanceShots([[base], [shifted], [base]], { profile: 'slog3_sg3c' });
+  assert.deepEqual(r.shots[1].cdl.slope, [1, 1, 1]);
+  assert.ok(r.shots[1].cdl.offset.every((v) => v > 0.03 && v < 0.07), r.shots[1].cdl.offset.join(' '));
+});
+test('composeCdlLut equals the CDL followed by the shared LUT', () => {
+  const lut = GL.bakeLut(GL.fit(fixture('coffee'), look(fixture('coffee')), {}), {}, 9), cdl = gainCdl([1.2, 1, 0.8]);
+  const c = GL.composeCdlLut(cdl, lut), o = [0, 0, 0], q = [0, 0, 0], p = [0, 0, 0];
+  GL.applyCdl(cdl, 0.5, 0.5, 0.5, o); GL.sampleLut(lut, o[0], o[1], o[2], q); GL.sampleLut(c, 0.5, 0.5, 0.5, p);
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(p[k] - q[k]) < 1e-6);
+});
+
+// ---------- 1.6: automatic camera profile ----------
+test('guessProfile: names the log curve from clip metadata, and stays quiet when unsure', () => {
+  const g = (m) => GL.guessProfile(m);
+  assert.deepEqual([g(['ILCE-7SM3', 'S-Log3', 'S-Gamut3.Cine']).key, g(['ILCE-7SM3', 'S-Log3', 'S-Gamut3.Cine']).confidence], ['slog3_sg3c', 'sure']);
+  assert.equal(g(['ILCE_SLog3_SGamut3']).key, 'slog3_sg3');
+  assert.equal(g(['Sony', 'slog3']).confidence, 'likely');
+  assert.equal(g(['GH5', 'V-Log L']).key, 'vlog');
+  assert.equal(g(['Canon EOS C70', 'CLog3']).key, 'clog3');
+  assert.equal(g(['ARRI ALEXA Mini', 'LogC']).key, 'logc3');
+  assert.equal(g(['iPhone 15 Pro', 'Apple Log']).key, 'applelog');
+  assert.equal(g(['A001_C003.braw']).key, 'bmdgen5');
+  assert.equal(g(['Rec.709', 'H.264']).key, 'rec709');
+  for (const unsure of [['Sony'], ['DJI', 'D-Log M'], ['Gamma: Rec709, recorded in a catalog'], [], null]) assert.equal(g(unsure), null, JSON.stringify(unsure));
+  for (const k of ['slog3_sg3c', 'slog3_sg3', 'vlog', 'clog3', 'clog2', 'logc3', 'logc4', 'flog', 'flog2', 'nlog', 'applelog', 'dlog', 'bmdgen5', 'red', 'dwg']) assert.ok(PROFILES[k], k);
+});
+test('looksLog: flat, grey frames look like log; normal frames do not', () => {
+  const img = codec.downscale(fixture('chelsea'), 240);
+  assert.equal(GL.looksLog(img), false);
+  const flat = { width: img.width, height: img.height, channels: 4, data: new Uint8ClampedArray(img.data.length) };
+  for (let i = 0; i < img.data.length; i += 4) {
+    const y = (img.data[i] + img.data[i + 1] + img.data[i + 2]) / 3;
+    for (let c = 0; c < 3; c++) flat.data[i + c] = 95 + 0.4 * (0.35 * img.data[i + c] + 0.65 * y);
+    flat.data[i + 3] = 255;
+  }
+  assert.equal(GL.looksLog(flat), true);
+});
