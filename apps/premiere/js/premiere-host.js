@@ -69,6 +69,69 @@
     return out;
   }
 
+  /** Text Premiere knows about a clip that may name its camera and log curve (for the automatic camera profile). */
+  async function clipMeta(c) {
+    const out = [c.name];
+    try {
+      const pi = typeof c.item.getProjectItem === 'function' ? await c.item.getProjectItem() : null;
+      if (!pi) return out;
+      let clip = null;
+      try { clip = ppro.ClipProjectItem && ppro.ClipProjectItem.cast ? ppro.ClipProjectItem.cast(pi) : null; } catch (_) {}
+      if (clip) {
+        try { const f = await clip.getMediaFilePath(); if (f) out.push(String(f).split(/[\\/]/).pop()); } catch (_) {}
+        try { const ii = clip.getFootageInterpretation ? await clip.getFootageInterpretation() : null; if (ii && ii.getInputColorSpace) out.push(String(await ii.getInputColorSpace())); } catch (_) {}
+      }
+      try {
+        const x = ppro.Metadata && ppro.Metadata.getXMPMetadata ? await ppro.Metadata.getXMPMetadata(pi) : '';
+        if (typeof x === 'string') { // only the fields that name the camera, gamma or colour space
+          const re = /<?(?:[\w]+:)?(Make|Model|\w*Gamma\w*|\w*ColorPrimaries\w*|\w*ColorSpace\w*|\w*Gamut\w*)(?:="([^"]{1,80})"|>([^<]{1,80})<)/gi;
+          let m, n = 0;
+          while ((m = re.exec(x.slice(0, 400000))) && n++ < 40) out.push(m[1] + ' ' + (m[2] || m[3]));
+        }
+      } catch (_) {}
+    } catch (_) {}
+    return out;
+  }
+
+  /** A clip's name and start time: enough to find the same clip in the selection again. */
+  async function clipKey(c) {
+    let t = 0; try { const s = await c.item.getStartTime(); t = s && typeof s.seconds === 'number' ? s.seconds : 0; } catch (_) {}
+    return c.name + '@' + t.toFixed(3);
+  }
+
+  /** Adds a Lumetri Color effect to a clip with its Look set to `file`. Returns true when it worked. */
+  async function addLumetriLook(project, c, file) {
+    const lumetri = await ppro.VideoFilterFactory.createComponent('AE.ADBE Lumetri');
+    let okAppend = false;
+    project.lockedAccess(() => {
+      okAppend = project.executeTransaction((ca) => { ca.addAction(c.chain.createAppendComponentAction(lumetri)); }, 'LUTrep: add Lumetri Color');
+    });
+    if (!okAppend) return false;
+    const chain = await c.item.getComponentChain();
+    const n = await chain.getComponentCount();
+    const comp = await chain.getComponentAtIndex(n - 1);
+    let param = null;
+    for (let i = 0; i < comp.getParamCount(); i++) {
+      const p = comp.getParam(i);
+      if (/^\s*look\s*$/i.test(p.displayName || '')) { param = p; break; }
+    }
+    let okSet = false;
+    if (param) {
+      try {
+        const kf = param.createKeyframe(file);
+        project.lockedAccess(() => {
+          okSet = project.executeTransaction((ca) => { ca.addAction(param.createSetValueAction(kf, true)); }, 'LUTrep: set Look');
+        });
+      } catch (_) { okSet = false; }
+    }
+    if (okSet) return true;
+    // Could not set the Look: remove the empty Lumetri again so the clip is left as it was.
+    project.lockedAccess(() => {
+      project.executeTransaction((ca) => { ca.addAction(chain.createRemoveComponentAction(comp)); }, 'LUTrep: undo');
+    });
+    return false;
+  }
+
   /** Exports the sequence frame at `time` (a TickTime) as PNG bytes. */
   async function exportFrameAt(seq, time) {
     const size = await seq.getFrameSize();
@@ -106,7 +169,9 @@
       try {
         const { seq } = await context();
         const bytes = await exportFrameAt(seq, await seq.getPlayerPosition());
-        return { ok: true, bytes, clip: seq.name };
+        let meta = [];
+        try { const clips = await selectedVideoClips(seq); if (clips.length === 1) meta = await clipMeta(clips[0]); } catch (_) {}
+        return { ok: true, bytes, clip: seq.name, meta };
       } catch (e) { return { ok: false, error: e.message }; }
     },
 
@@ -122,20 +187,25 @@
         const clips = await selectedVideoClips(seq);
         const secs = (t) => (t && typeof t.seconds === 'number' ? t.seconds : 0);
         let times = [], where = seq.name;
-        if (clips.length > 1) {
-          for (const c of clips.slice(0, count)) times.push((secs(await c.item.getStartTime()) + secs(await c.item.getEndTime())) / 2);
+        const keys = [], names = [], metas = [];
+        if (clips.length > 1) { // one frame from the middle of each clip; the key lets per-shot balance find the clip again
+          for (const c of clips.slice(0, count)) {
+            const a = secs(await c.item.getStartTime());
+            times.push((a + secs(await c.item.getEndTime())) / 2); keys.push(await clipKey(c)); names.push(c.name); metas.push(await clipMeta(c));
+          }
           where = clips.length + ' selected clips';
         } else {
           let a = 0, b = secs(await seq.getEndTime());
-          if (clips.length === 1) { a = secs(await clips[0].item.getStartTime()); b = secs(await clips[0].item.getEndTime()); where = clips[0].name; }
+          if (clips.length === 1) { a = secs(await clips[0].item.getStartTime()); b = secs(await clips[0].item.getEndTime()); where = clips[0].name; const m = await clipMeta(clips[0]); for (let k = 0; k < count; k++) metas.push(m); }
           for (let k = 0; k < count; k++) times.push(a + (b - a) * (k + 0.5) / count);
         }
         const out = [];
-        for (const t of times) {
+        for (let k = 0; k < times.length; k++) {
+          const t = times[k];
           try {
             const bytes = await exportFrameAt(seq, ppro.TickTime.createWithSeconds(t));
             const m = Math.floor(t / 60), s2 = Math.floor(t % 60);
-            out.push({ bytes, clip: where, tc: m + ':' + String(s2).padStart(2, '0') });
+            out.push({ bytes, clip: names[k] || where, key: keys[k] || '', meta: metas[k] || [], tc: m + ':' + String(s2).padStart(2, '0') });
           } catch (_) { /* skip a frame that won't export */ }
         }
         if (!out.length) throw new Error('Could not export any frames from this sequence.');
@@ -183,40 +253,34 @@
         const clips = await selectedVideoClips(seq);
         if (!clips.length) return { ok: true, file, applied: 0, manual: true, note: 'No clip selected.' };
         let applied = 0;
-        for (const c of clips) {
-          const lumetri = await ppro.VideoFilterFactory.createComponent('AE.ADBE Lumetri');
-          let okAppend = false;
-          project.lockedAccess(() => {
-            okAppend = project.executeTransaction((ca) => { ca.addAction(c.chain.createAppendComponentAction(lumetri)); }, 'LUTrep: add Lumetri Color');
-          });
-          if (!okAppend) continue;
-          const chain = await c.item.getComponentChain();
-          const n = await chain.getComponentCount();
-          const comp = await chain.getComponentAtIndex(n - 1);
-          let param = null;
-          for (let i = 0; i < comp.getParamCount(); i++) {
-            const p = comp.getParam(i);
-            if (/^\s*look\s*$/i.test(p.displayName || '')) { param = p; break; }
-          }
-          let okSet = false;
-          if (param) {
-            try {
-              const kf = param.createKeyframe(file);
-              project.lockedAccess(() => {
-                okSet = project.executeTransaction((ca) => { ca.addAction(param.createSetValueAction(kf, true)); }, 'LUTrep: set Look');
-              });
-            } catch (_) { okSet = false; }
-          }
-          if (okSet) { applied++; continue; }
-          // Could not set the Look: remove the empty Lumetri again so the clip is left as it was.
-          project.lockedAccess(() => {
-            project.executeTransaction((ca) => { ca.addAction(chain.createRemoveComponentAction(comp)); }, 'LUTrep: undo');
-          });
-        }
+        for (const c of clips) if (await addLumetriLook(project, c, file)) applied++;
         return { ok: true, file, applied, manual: applied === 0 };
       } catch (e) {
         return { ok: true, file, applied: 0, manual: true, note: e.message };
       }
+    },
+
+    /**
+     * 1.6 per-shot balance: each selected clip gets its own LUT (its shot's correction, then the shared look).
+     * shots: [{key, cube}]; `shared` is the plain LUT for selected clips that have no frame.
+     */
+    async applyShots(shots, shared, label) {
+      try {
+        const dir = userLutDir(); await mkdirp(dir);
+        const stamp = Date.now().toString(36), files = {};
+        const save = async (cube, tag) => { const f = join(dir, 'LUTrep - ' + safeName(label) + ' ' + tag + ' ' + stamp + '.cube'); await writeText(f, cube); return f; };
+        const { project, seq } = await context();
+        const clips = await selectedVideoClips(seq);
+        if (!clips.length) return { ok: false, error: 'Select the clips in your timeline first, then Apply. Each one gets its own evened-out LUT.' };
+        let applied = 0, plain = 0, k = 0;
+        for (const c of clips) {
+          const key = await clipKey(c), s = shots.find((x) => x.key === key);
+          const tag = s ? 'shot ' + (++k) : 'all';
+          if (!files[tag]) files[tag] = await save(s ? s.cube : shared, tag);
+          if (await addLumetriLook(project, c, files[tag])) { applied++; if (!s) plain++; }
+        }
+        return { ok: true, applied, plain, files: Object.values(files) };
+      } catch (e) { return { ok: false, error: e.message }; }
     },
 
     lutFolder: userLutDir,

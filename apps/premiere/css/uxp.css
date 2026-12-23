@@ -95,3 +95,26 @@ button.done, button.done:hover { background: #2f6b46; border-color: #7bd39b; col
 .menuitem { display: block; width: 100%; text-align: left; background: transparent; border: none; padding: 5px 6px; }
 .menuitem:hover { background: #3aa6b9; color: #04161a; }
 .menuitem .mt { font-weight: bold; }
+/* 1.6: looks */
+.lookgrid { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 6px; max-height: 250px; overflow-y: auto; }
+.looktile { position: relative; width: 98px; margin: 0 6px 6px 0; border: 1px solid #3a3a3a; border-radius: 4px; background: #262626; }
+.looktile:hover { border-color: #3aa6b9; }
+.looktile.active { border-color: #3aa6b9; }
+.looktile .ltprev { width: 96px; height: 54px; object-fit: cover; }
+.looktile .ltstrip { width: 96px; height: 8px; }
+.looktile .ltname { font-size: 10px; padding: 2px 4px 3px; color: #ccc; }
+.looktile.active .ltname { color: #fff; font-weight: bold; }
+.looktile .ltx { position: absolute; top: 2px; right: 2px; padding: 0 4px; font-size: 10px; min-width: 0; }
+.palbox { margin-top: 6px; border: 1px solid #3a3a3a; border-radius: 4px; padding: 6px; background: #262626; }
+.swatches { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin: 4px 0; }
+.sw { width: 26px; height: 26px; border-radius: 4px; margin: 0 5px 5px 0; border: 1px solid #555; }
+.sw.acc { width: 18px; height: 18px; }
+.sw.active { border: 2px solid #3aa6b9; }
+.sw:hover { border-color: #3aa6b9; }
+.sw.add { background: transparent; border: 1px dashed #666; color: #aaa; font-size: 14px; text-align: center; line-height: 24px; }
+.hexin { width: 80px; }
+.strong { font-weight: bold; }
+.row.hidden { display: none; }
+.frametile .bal { font-size: 10px; color: #9a9a9a; padding: 0 4px 2px; }
+#balanceRow { margin-top: 4px; }
+#balanceRow input { margin-right: 6px; }

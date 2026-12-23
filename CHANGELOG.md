@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.6.0
+
+### New
+- **Looks.** Next to *Image*, the Reference step now has *Look*: pick one of 16 colour templates instead of finding a reference still. They include teal and orange, warm film fade, golden hour, autumn, earthy olive, moody green, cold morning, deep teal night, neon night, dusty rose, pastel, clean commercial, muted documentary, bleach bypass, red accent and black and white.
+  - Each tile shows the look on **your own frame**, with its colour palette underneath.
+  - **Edit the palette:** click a colour to change its hex code, make it *dominant* or an *accent*, remove it, or add one. An edited look is marked *(edited)*.
+  - **Extract from image…** takes the main colours of any picture as a palette.
+  - **Save as my look** keeps your palettes under *My looks* (up to 24), with × to delete.
+  - Works in the web version, Resolve and Premiere.
+- **Even out shots** (Resolve and Premiere). When your frames come from two or more clips, LUTrep evens out their exposure and white balance before the shared LUT, so one LUT fits shots that drifted. Each frame shows its correction (for example "+0.4 st, cooler"), and the preview shows each shot evened out.
+  - **Resolve:** *Create grade* goes to every clip you took frames from: each gets its own correction on node 1 as a CDL (which you can still adjust in the Primaries) with the shared LUT on top, and the playhead goes back where it was.
+  - **Premiere:** select the clips, then *Apply look*: each gets a Lumetri Color with its own LUT, its correction built in. Selected clips without a frame get the look without balancing.
+  - On LUTrep's test set, four shots of one scene with drifting exposure and white balance end up 15% closer to the graded original (error 5.25 vs 6.21). It's on by default and can be switched off under the frames.
+- **Automatic camera profile** (Resolve and Premiere). When you grab or pick frames, LUTrep reads the clip's metadata (camera, gamma and colour-space notes, file name) and sets the matching log profile, such as S-Log3 / S-Gamut3.Cine, V-Log, C-Log3, LogC3/4, F-Log, N-Log, Apple Log, D-Log, RED and Blackmagic. It says when it set one, asks you to check when it's less sure, and never overrides a profile you picked yourself. If a frame looks like log footage but no profile is set, it tells you.
+
+### Changed
+- In Premiere, frames picked from several selected clips are now labelled with the clip's name instead of a time.
+
+### For developers
+- `fit()` accepts `palette` (and `paletteSpread`) in place of reference stills. New `listTemplates()`, `extractPalette()`, `paletteSamples()`, `hexToOklab()` / `oklabToHex()`, `TEMPLATE_BASE`, `ROLE_SHARE`.
+- New `balanceShots()`, `applyCdl()`, `applyCdlToImage()`, `composeCdlLut()` and `cdlStrings()` for per-shot balance; `guessProfile()` and `looksLog()` for the camera profile.
+- Resolve: new `resolve:applyShots` handler (CDL and LUT per clip); grabbed frames carry the clip's id, timecode and metadata. Premiere: new `applyShots()`; picked frames carry a clip key and metadata.
+- The test set adds drifting shots (`drift` / `driftBal`); `npm test` checks that balancing helps.
+
 ## 1.5.0
 
 ### New

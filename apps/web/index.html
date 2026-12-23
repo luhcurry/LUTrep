@@ -28,6 +28,11 @@
 <main>
   <section class="step">
     <h2><span class="n">1</span> Reference</h2>
+    <div id="refKindSeg" class="seg" role="radiogroup" aria-label="Match to">
+      <button type="button" data-refkind="image" role="radio" title="Match the look of a reference image">Image</button>
+      <button type="button" data-refkind="look" role="radio" title="Pick a ready-made look, or build a colour palette">Look</button>
+    </div>
+    <div id="imagePanel">
     <div id="refModeSeg" class="seg" role="radiogroup" aria-label="Reference mode">
       <button type="button" data-refmode="single" role="radio" title="Match one reference image">Single</button>
       <button type="button" data-refmode="multi" role="radio" title="Combine 2–6 stills from the same film or photographer for a more reliable match">Multi</button>
@@ -45,6 +50,32 @@
       </label>
     </div>
     <p id="refMultiHint" class="muted small" hidden>Add 2–6 stills that share the look (same film, same photographer). What they have in common is treated as the grade; what differs is treated as content. Click a still's weight to make it count more or less.</p>
+    </div>
+    <div id="lookPanel" hidden>
+      <div id="lookGrid" class="look-grid" role="listbox" aria-label="Looks"></div>
+      <div id="paletteBox" class="palette-box" hidden>
+        <div class="palette-head"><strong id="paletteName">Palette</strong><span class="muted small">Click a colour to change it</span></div>
+        <div id="swatches" class="swatches" role="group" aria-label="Palette colours"></div>
+        <div id="swatchEdit" class="swatch-edit" hidden>
+          <input id="swColor" type="color" aria-label="Colour">
+          <input id="swHex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex code">
+          <div id="swRoleSeg" class="seg seg-sm" role="radiogroup" aria-label="Role">
+            <button type="button" data-role="dominant" role="radio" title="Covers much of the picture">Dominant</button>
+            <button type="button" data-role="accent" role="radio" title="A smaller touch of colour">Accent</button>
+          </div>
+          <button id="swRemove" type="button" class="link">Remove</button>
+        </div>
+        <div class="row buttons">
+          <label class="button secondary" for="paletteFile" title="Take the main colours of an image as a palette">Extract from image…</label>
+          <input id="paletteFile" type="file" accept="image/*" hidden>
+          <button id="lookSave" type="button" class="secondary">Save as my look</button>
+        </div>
+        <div id="lookSaveRow" class="row" hidden>
+          <input id="lookName" type="text" maxlength="40" placeholder="Name for this look" aria-label="Name for this look">
+          <button id="lookSaveOk" type="button" class="primary">Save</button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <section class="step">
@@ -89,6 +120,7 @@
       <span id="frameHelp" class="help web-only" tabindex="0" role="button" aria-label="Why can't I grab frames here?" aria-describedby="frameTip">?<span id="frameTip" class="tip" role="tooltip"><strong>Grabbing frames needs the panel</strong>In the Resolve and Premiere panels you can add the frame at your playhead, or let LUTrep pick frames across your timeline. Browsers can't open most camera video, so here you add stills exported from your editor.</span></span>
       <span id="frameHint" class="frame-hint">Add frames from your other shots to get one LUT that fits them all.</span>
       <button id="frameClear" type="button" class="link" hidden>Clear frames</button>
+      <label id="balanceRow" class="balance-row" hidden title="Evens out exposure and white balance between your shots before the shared LUT. Each clip gets its own small correction on node 1, so one LUT fits them all."><input id="balanceBox" type="checkbox"> <span><strong>Even out shots</strong> <small id="balanceNote">exposure and white balance, per clip</small></span></label>
       <input id="frameFileMulti" type="file" accept="image/*" multiple hidden>
     </div>
   </section>

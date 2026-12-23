@@ -104,6 +104,30 @@ ipcMain.handle('resolve:status', async () => {
  * Grabs the frame under the playhead as PNG bytes, with node 1's LUT neutralised so LUTrep sees the clip as it comes
  * from the camera (the user's own LUT is put back afterwards).
  */
+/** Text Resolve knows about the clip that names its camera and log curve (for the automatic camera profile). */
+async function clipMeta(item) {
+  const out = [];
+  try {
+    const mpi = typeof item.GetMediaPoolItem === 'function' ? await item.GetMediaPoolItem() : null;
+    if (!mpi) return out;
+    const keys = ['Camera Type', 'Camera Manufacturer', 'Gamma Notes', 'Color Space Notes', 'Input Color Space', 'Video Codec', 'File Name', 'Format', 'Camera Notes', 'LUT Used'];
+    let meta = {}, props = {};
+    try { meta = (await mpi.GetMetadata()) || {}; } catch (_) {}
+    try { props = (await mpi.GetClipProperty()) || {}; } catch (_) {}
+    for (const k of keys) for (const src of [meta, props]) if (src && typeof src[k] === 'string' && src[k].trim()) out.push(src[k].trim().slice(0, 200));
+  } catch (_) {}
+  return out;
+}
+
+/** Which clip the playhead is on (so per-shot balance can find it again) and where. */
+async function shotKey(ctx) {
+  let key = '', tc = '';
+  try { if (typeof ctx.item.GetUniqueId === 'function') key = String((await ctx.item.GetUniqueId()) || ''); } catch (_) {}
+  try { if (!key) key = (await ctx.item.GetName()) + '@' + (await ctx.item.GetStart()); } catch (_) {}
+  try { tc = await ctx.timeline.GetCurrentTimecode(); } catch (_) {}
+  return { key, tc };
+}
+
 async function grabHere(ctx, tmp, tag) {
   try { await ctx.r.OpenPage('color'); } catch (_) {}
   const dir = ensureLutDir();
@@ -123,7 +147,8 @@ async function grabHere(ctx, tmp, tag) {
   if (!exported) throw new Error('Resolve could not export the still.');
   const file = fs.readdirSync(tmp).filter((f) => f.startsWith(prefix) && /\.png$/i.test(f)).map((f) => path.join(tmp, f))[0];
   if (!file) throw new Error('Exported still not found.');
-  return { png: fs.readFileSync(file).toString('base64'), clip: await ctx.item.GetName(), hadOtherLut: !!(prev && !/LUTrep/i.test(prev)) };
+  const shot = await shotKey(ctx);
+  return { png: fs.readFileSync(file).toString('base64'), clip: await ctx.item.GetName(), key: shot.key, tc: shot.tc, meta: await clipMeta(ctx.item), hadOtherLut: !!(prev && !/LUTrep/i.test(prev)) };
 }
 
 ipcMain.handle('resolve:grabFrame', async () => {
@@ -183,7 +208,7 @@ ipcMain.handle('resolve:pickFrames', async (_e, opts) => {
       try {
         const here = await context();
         const g = await grabHere(here, tmp, 'pick' + k);
-        out.push({ png: g.png, clip: g.clip, tc });
+        out.push({ png: g.png, clip: g.clip, key: g.key, tc, meta: g.meta });
       } catch (_) { /* a gap or an unreadable clip: skip it */ }
     }
     if (!out.length) throw new Error('Could not grab any frames from this timeline.');
@@ -211,6 +236,45 @@ ipcMain.handle('resolve:applyLut', async (_e, cubeText, label) => {
     return { ok: true, file: abs, clip };
   } catch (e) {
     return { ok: false, error: e.message };
+  }
+});
+
+// 1.6: per-shot balance. One LUT for every shot; each clip gets its own CDL on node 1 (applied before the LUT
+// in the same node) so the shots are evened out first. shots: [{key, tc, cdl: {Slope, Offset, Power, Saturation}}]
+ipcMain.handle('resolve:applyShots', async (_e, cubeText, label, shots) => {
+  let ctx = null, back = null;
+  try {
+    if (typeof cubeText !== 'string' || !cubeText.startsWith('#') || cubeText.length > 10e6) throw new Error('Invalid LUT data.');
+    if (!Array.isArray(shots) || !shots.length || shots.length > 64) throw new Error('No shots to apply.');
+    const num3 = (t) => typeof t === 'string' && /^-?[0-9.]+ -?[0-9.]+ -?[0-9.]+$/.test(t);
+    const valid = (s) => s && typeof s.tc === 'string' && /^[0-9:;]+$/.test(s.tc) && s.cdl && num3(s.cdl.Slope) && num3(s.cdl.Offset) && num3(s.cdl.Power);
+    if (!shots.every(valid)) throw new Error('Invalid shot data.');
+    ctx = await context();
+    back = await ctx.timeline.GetCurrentTimecode();
+    const dir = ensureLutDir();
+    const fname = `shots_${safeName(label)}_${Date.now().toString(36)}.cube`, abs = path.join(dir, fname);
+    fs.writeFileSync(abs, cubeText);
+    try { fs.mkdirSync(backupLutDir(), { recursive: true }); fs.writeFileSync(path.join(backupLutDir(), fname), cubeText); } catch (_) {}
+    const done = [], failed = [];
+    for (const s of shots) {
+      try {
+        if (!(await ctx.timeline.SetCurrentTimecode(s.tc))) throw new Error('timecode');
+        const here = await context();
+        const name = await here.item.GetName();
+        const key = (await shotKey(here)).key;
+        if (s.key && key && key !== s.key) throw new Error('clip moved');
+        const okCdl = await here.item.SetCDL({ NodeIndex: '1', Slope: s.cdl.Slope, Offset: s.cdl.Offset, Power: s.cdl.Power, Saturation: '1' });
+        const used = await setLut(here, 1, path.join('LUTrep', fname), abs);
+        if (!used || !okCdl) throw new Error('apply');
+        done.push(name);
+      } catch (_) { failed.push(s.tc); }
+    }
+    if (!done.length) return { ok: false, error: 'LUT saved to ' + abs + ' but Resolve would not apply it to the shots. In the Color page, right-click node 1 → LUT → LUTrep to apply it by hand.', file: abs };
+    return { ok: true, file: abs, clips: done, failed };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    try { if (ctx && back) await ctx.timeline.SetCurrentTimecode(back); } catch (_) {}
   }
 });
 
