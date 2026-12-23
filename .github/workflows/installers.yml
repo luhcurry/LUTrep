@@ -35,7 +35,10 @@ concurrency:
   cancel-in-progress: ${{ !inputs.tag }}
 jobs:
   mac:
-    runs-on: macos-latest
+    # Intel Macs: GitHub's Apple Silicon (arm64) Macs are often too busy and the job gets cancelled after waiting.
+    # The installer has no chip-specific parts, so it works the same on Apple Silicon and Intel Macs.
+    # GitHub supports this Intel label until autumn 2027.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
